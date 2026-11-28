@@ -249,15 +249,52 @@ def test_data_api_getOrCreateWords_get(client):
                 u'isSuccessful': True}
     assert result == json.loads(rv.data)
 
-def test_data_api_get_collections(client):
+# Collections are private to the account that created them. The login token is faked in these
+# tests; the queries run against the test database. metilda_state.sql gives collection 33 to:
+COLLECTION_OWNER = "metilda.uw@gmail.com"
+DEFAULT_COLLECTION = [33,"1880f9eb-e274-4093-ac6b-8e7fa9a05a84","default","metilda.uw@gmail.com","Tue, 04 Oct 2022 21:17:11 GMT","description"]
+
+def sign_in_for_collections(monkeypatch, email):
+    from metilda.controllers import login_checks
+    monkeypatch.setattr(login_checks, 'get_caller_email', lambda: email)
+
+def collection_rows(client, monkeypatch, email):
+    """The collections `email` sees."""
+    sign_in_for_collections(monkeypatch, email)
+    rv = client.get('/api/collections')
+    assert rv.status_code == 200
+    return json.loads(rv.data)['result']
+
+def create_collection_as(client, monkeypatch, email, name):
+    """Creates a collection as `email` and returns its row."""
+    sign_in_for_collections(monkeypatch, email)
+    rv = client.post('/api/collections', data={'collection_name': name, 'collection_description': ""})
+    assert rv.status_code == 200
+    new_luid = json.loads(rv.data)['result']
+    [row] = [row for row in collection_rows(client, monkeypatch, email) if row[1] == new_luid]
+    return row
+
+def delete_collection_as(client, monkeypatch, email, collection_id):
+    sign_in_for_collections(monkeypatch, email)
+    return client.delete('/api/collections/' + str(collection_id))
+
+def test_data_api_get_collections_needs_a_login(client):
+    rv = client.get('/api/collections')
+    assert rv.status_code == 401
+    assert json.loads(rv.data) == {'result': 'Error: login required'}
+
+def test_data_api_get_collections(client, monkeypatch):
+    sign_in_for_collections(monkeypatch, COLLECTION_OWNER)
     rv = client.get(
         '/api/collections'
     )
     assert rv.status_code == 200
     assert rv.content_type == "application/json"
-    result = {'result': 
-                [[33,"1880f9eb-e274-4093-ac6b-8e7fa9a05a84","default","metilda.uw@gmail.com","Tue, 04 Oct 2022 21:17:11 GMT","description"]]}
+    result = {'result': [DEFAULT_COLLECTION]}
     assert result == json.loads(rv.data)
+
+def test_data_api_get_collections_of_another_account_is_empty(client, monkeypatch):
+    assert collection_rows(client, monkeypatch, "student@uw.edu") == []
 
 @pytest.mark.skip
 def test_data_api_modify_pitch_or_image_details(client):
@@ -503,26 +540,75 @@ def test_data_api_delete_user(client):
     result = {'result': "success"}
     assert result == json.loads(rv.data)
 
-def test_data_api_collections_create(client):
+def test_data_api_collections_create(client, monkeypatch):
+    # The owner comes from the login, even when the form names somebody else.
+    sign_in_for_collections(monkeypatch, "teacher@uw.edu")
     rv = client.post(
         '/api/collections', data = {
-        'collection_name': "test", 'owner_id': "test@uw.edu", 'collection_description': "test description"
+        'collection_name': "test", 'owner_id': COLLECTION_OWNER, 'collection_description': "test description"
         })
     assert rv.status_code == 200
     assert rv.content_type == "application/json"
-    #returned data will be a unique luid so cannot test the returned data on a newly created collection.
+    new_luid = json.loads(rv.data)['result']
+    [row] = collection_rows(client, monkeypatch, "teacher@uw.edu")
+    assert row[1:4] == [new_luid, "test", "teacher@uw.edu"]
+    assert row[5] == "test description"
+    assert collection_rows(client, monkeypatch, COLLECTION_OWNER) == [DEFAULT_COLLECTION]
+    assert delete_collection_as(client, monkeypatch, "teacher@uw.edu", row[0]).status_code == 200
 
-def test_data_api_collections_delete(client):
-    rv = client.delete(
-        '/api/collections', data = {
-        'collection_name': "test"
-        })
+def test_data_api_collections_delete(client, monkeypatch):
+    # Two accounts each have a collection called "test"; a delete removes one collection, by its id,
+    # and only for its owner.
+    teachers = create_collection_as(client, monkeypatch, "teacher@uw.edu", "test")
+    students = create_collection_as(client, monkeypatch, "student@uw.edu", "test")
+    rv = delete_collection_as(client, monkeypatch, "student@uw.edu", teachers[0])
+    assert rv.status_code == 404
+    assert json.loads(rv.data) == {'result': 'Error: collection not found'}
+    assert collection_rows(client, monkeypatch, "teacher@uw.edu") == [teachers]
+    rv = delete_collection_as(client, monkeypatch, "teacher@uw.edu", teachers[0])
     assert rv.status_code == 200
     assert rv.content_type == "application/json"
     result = {'result': "success"}
     assert result == json.loads(rv.data)
+    assert collection_rows(client, monkeypatch, "teacher@uw.edu") == []
+    assert collection_rows(client, monkeypatch, "student@uw.edu") == [students]
+    assert delete_collection_as(client, monkeypatch, "student@uw.edu", students[0]).status_code == 200
 
-def test_data_api_collections_update(client):
+def test_data_api_collections_names_are_unique_per_account(client, monkeypatch):
+    # One account cannot have two collections with the same name (case and spacing ignored);
+    # another account may use the same name.
+    first = create_collection_as(client, monkeypatch, "teacher@uw.edu", "Class words")
+    sign_in_for_collections(monkeypatch, "teacher@uw.edu")
+    rv = client.post('/api/collections', data={'collection_name': "  class   WORDS ", 'collection_description': ""})
+    assert rv.status_code == 409
+    assert json.loads(rv.data) == {'result': 'Error: you already have a collection named "class WORDS"'}
+    assert collection_rows(client, monkeypatch, "teacher@uw.edu") == [first]
+    students = create_collection_as(client, monkeypatch, "student@uw.edu", "Class words")
+    # Renaming another of one's collections to a name in use is refused; changing only case is allowed.
+    second = create_collection_as(client, monkeypatch, "teacher@uw.edu", "Second")
+    sign_in_for_collections(monkeypatch, "teacher@uw.edu")
+    rv = client.put('/api/collections/' + str(second[0]), data={'collection_name': "CLASS WORDS"})
+    assert rv.status_code == 409
+    rv = client.put('/api/collections/' + str(first[0]), data={'collection_name': "Class Words"})
+    assert rv.status_code == 200
+    assert [row[2] for row in collection_rows(client, monkeypatch, "teacher@uw.edu")] == ["Class Words", "Second"]
+    for email, collection_id in (("teacher@uw.edu", first[0]), ("teacher@uw.edu", second[0]), ("student@uw.edu", students[0])):
+        assert delete_collection_as(client, monkeypatch, email, collection_id).status_code == 200
+
+def test_data_api_collections_update(client, monkeypatch):
+    students = create_collection_as(client, monkeypatch, "student@uw.edu", "test")
+    # Another account cannot rename collection 33.
+    sign_in_for_collections(monkeypatch, "student@uw.edu")
+    rv = client.put('/api/collections/33', data = {'collection_name': "taken"})
+    assert rv.status_code == 404
+    # SQL in the address never reaches the database (the old code renamed EVERY collection here).
+    sign_in_for_collections(monkeypatch, COLLECTION_OWNER)
+    rv = client.put('/api/collections/33 OR 1=1', data = {'collection_name': "every collection"})
+    assert rv.status_code in (404, 405)
+    assert collection_rows(client, monkeypatch, COLLECTION_OWNER) == [DEFAULT_COLLECTION]
+    assert collection_rows(client, monkeypatch, "student@uw.edu") == [students]
+    # The owner renames it.
+    sign_in_for_collections(monkeypatch, COLLECTION_OWNER)
     rv = client.put(
         '/api/collections/33', data = {
         'collection_name': "test2"
@@ -536,8 +622,9 @@ def test_data_api_collections_update(client):
     )
     assert rv.status_code == 200
     assert rv.content_type == "application/json"
-    result = {'result': 
+    result = {'result':
                 [[33,"1880f9eb-e274-4093-ac6b-8e7fa9a05a84","test2","metilda.uw@gmail.com","Tue, 04 Oct 2022 21:17:11 GMT","description"]]}
     assert result == json.loads(rv.data)
+    assert delete_collection_as(client, monkeypatch, "student@uw.edu", students[0]).status_code == 200
 
 
