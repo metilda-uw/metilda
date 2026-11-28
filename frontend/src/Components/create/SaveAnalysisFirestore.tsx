@@ -8,6 +8,8 @@ import Select from "react-select";
 import { NotificationManager } from "react-notifications";
 
 import FirebaseContext from "../../Firebase/context";
+import { authHeaders } from "../../Firebase/authHeaders";
+import { limitCollectionName, refusalMessage } from "../collections/collectionNames";
 import Modal from "react-modal";
 import { render } from "enzyme";
 import  CreatePitchArt  from "../../Create/CreatePitchArt";
@@ -42,8 +44,11 @@ function SaveAnalysisFirestore({ analysis, saveThumbnail, data, callBacks,curren
   const params = useParams();
   const history = useHistory();
 
+  // The signed-in user's own collections from /api/collections, read by position:
+  // 0 = id, 1 = luid (the Firestore collection that holds the words), 2 = name.
   const [availableCollections, setAvailableCollections] = useState([]);
-  const [selectedCollection, setSelectedCollection] = useState("default");
+  // The collection chosen in the drop-down, by its id (names are not unique).
+  const [selectedCollectionId, setSelectedCollectionId] = useState(null);
   //Create Collection
   const [createModalIsOpen, setCreateModalIsOpen] = useState(false);
   const [saveModalIsOpen, setSaveModalIsOpen] = useState(false);
@@ -71,6 +76,10 @@ function SaveAnalysisFirestore({ analysis, saveThumbnail, data, callBacks,curren
 
 
   const customStyles = {
+    // Above the Materialize buttons (Play Tones, Save Image, ...), which sit on their own layer (z-index 1).
+    overlay: {
+      zIndex: 1000,
+    },
     content: {
       margin: 0,
       top: "50%",
@@ -83,22 +92,30 @@ function SaveAnalysisFirestore({ analysis, saveThumbnail, data, callBacks,curren
   };
 
   // Populate collections drop down
-  // useEffect calls the collections api to get a list of the collections we know about
+  // useEffect calls the collections api to get the signed-in user's own collections.
+  // The server answers only signed-in callers, so the login token is sent with the request.
   useEffect(() => {
-    fetch(`/api/collections`, {
-      method: "GET",
-      headers: {
-        Accept: "application/json",
-        "Content-Type": "application/json",
-      },
-    })
-      .then((res) => res.json())
-      .then((data) => setAvailableCollections(data.result))
-
-      .catch((error) => {
+    const loadCollections = async () => {
+      try {
+        const loginHeaders = await authHeaders(firebase);
+        const res = await fetch(`/api/collections`, {
+          method: "GET",
+          headers: {
+            Accept: "application/json",
+            "Content-Type": "application/json",
+            ...loginHeaders,
+          },
+        });
+        const body = await res.json();
+        if (res.ok && Array.isArray(body.result)) {
+          setAvailableCollections(body.result);
+        }
+      } catch (error) {
         console.log(error);
-      });
-      setParentDocumentId(data.parentDocumentId);
+      }
+    };
+    loadCollections();
+    setParentDocumentId(data.parentDocumentId);
   }, [updateOptions]);
 
   // Update state when `data` prop changes
@@ -111,11 +128,17 @@ function SaveAnalysisFirestore({ analysis, saveThumbnail, data, callBacks,curren
   }, [data]);
 
   const collectionSelectOnChange = (event) => {
-    setSelectedCollection(event.value);
+    setSelectedCollectionId(event.value);
   };
+
+  // Whether the user was already told about the 50-character limit (see limitCollectionName).
+  const createNameWarned = useRef(false);
 
   const setCreateModalIsOpenToTrue = (event: any) => {
     event.preventDefault();
+    setCreateCollectionName("");
+    setCreateCollectionDescription("");
+    createNameWarned.current = false;
     setCreateModalIsOpen(true);
   };
   const setCreateModalIsOpenToFalse = () => {
@@ -124,6 +147,10 @@ function SaveAnalysisFirestore({ analysis, saveThumbnail, data, callBacks,curren
 
   const setSaveModalIsOpenToTrue = (event: any) => {
     event.preventDefault();
+    if (getSelectedCollection() == null) {
+      NotificationManager.warning("Select one of your collections first.");
+      return;
+    }
     setSaveModalIsOpen(true);
   };
   const setSaveModalIsOpenToFalse = () => {
@@ -164,7 +191,7 @@ function SaveAnalysisFirestore({ analysis, saveThumbnail, data, callBacks,curren
   };
 
   const onChangeCollectionName = (event: any) => {
-    setCreateCollectionName(event.target.value);
+    setCreateCollectionName(limitCollectionName(event.target.value, createNameWarned));
   };
   const onChangeCollectionDesc = (event: any) => {
     setCreateCollectionDescription(event.target.value);
@@ -172,51 +199,58 @@ function SaveAnalysisFirestore({ analysis, saveThumbnail, data, callBacks,curren
 
   const handleCreateCollection = async (event: any) => {
     event.preventDefault();
+    // The server makes the signed-in user the owner of the new collection.
     const formData = new FormData();
     formData.append("collection_name", createCollectionName);
-    formData.append("owner_id", firebase.auth.currentUser.email);
     formData.append("collection_description", createCollectionDescription);
-    const response = await fetch(`/api/collections`, {
-      method: "POST",
-      headers: {
-        Accept: "application/json",
-      },
-      body: formData,
-    });
-    const body = await response.json();
-
-
-    setUpdateOptions(updateOptions + 1)
-    setCreateCollectionName("");
-    setCreateCollectionDescription("");
-    setCreateModalIsOpenToFalse();
-    if (response.status == 200) {
-      NotificationManager.success("Added collection successfully!");
-    } else {
+    try {
+      const loginHeaders = await authHeaders(firebase);
+      const response = await fetch(`/api/collections`, {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          ...loginHeaders,
+        },
+        body: formData,
+      });
+      if (response.ok) {
+        setUpdateOptions(updateOptions + 1)
+        setCreateCollectionName("");
+        setCreateCollectionDescription("");
+        setCreateModalIsOpenToFalse();
+        NotificationManager.success("Added collection successfully!");
+      } else {
+        // The window stays open so the name can be changed (for example, a name already in use).
+        NotificationManager.error(await refusalMessage(response, "Adding collection failed!"));
+      }
+    } catch (error) {
+      console.log(error);
       NotificationManager.error("Adding collection failed!");
     }
   };
 
-  // Create the list of options for the collection select
+  // Create the list of options for the collection select (the value is the collection's id)
   const getCollectionOptions = () => {
-    let result = [];
-    availableCollections.map((col) => {
-      result = [
-        ...result,
-        {
-          value: col[2],
-          label: col[2],
-        },
-      ];
-    });
-    return result;
+    return availableCollections.map((col) => ({
+      value: col[0],
+      label: col[2],
+    }));
   };
 
-  const getCollectionUuidFromName = (name: string) => {
-    let result = availableCollections.filter(
-      (collection) => collection[2] === name
+  const getSelectedCollection = () => {
+    const result = availableCollections.filter(
+      (collection) => collection[0] === selectedCollectionId
     );
-    return result[0][1];
+    return result.length ? result[0] : null;
+  };
+
+  const selectedCollectionName = getSelectedCollection() ? getSelectedCollection()[2] : "";
+
+  // The Firestore collection (luid) of the collection chosen in the drop-down; after a save, the
+  // collection the pitch art was saved to.
+  const getSelectedCollectionUuid = () => {
+    const collection = getSelectedCollection();
+    return collection ? collection[1] : currentCollectionId;
   };
 
   // use analysis prop - contains an array of each speaker.
@@ -224,7 +258,12 @@ function SaveAnalysisFirestore({ analysis, saveThumbnail, data, callBacks,curren
   const handleSaveToCollections = async (event: any) => {
     event.preventDefault();
     setSaveModalIsOpenToFalse();
-    const collectionUuid = getCollectionUuidFromName(selectedCollection);
+    const selected = getSelectedCollection();
+    if (selected == null) {
+      NotificationManager.warning("Select one of your collections first.");
+      return;
+    }
+    const collectionUuid = selected[1];
 
     if (word === undefined || wordTranslate === undefined || speakerName === undefined) {
       NotificationManager.error("Invalid Speaker Name or Word or Word Translation !!!");
@@ -283,7 +322,7 @@ function SaveAnalysisFirestore({ analysis, saveThumbnail, data, callBacks,curren
     setUpdateModalIsOpenToFalse();
 
     // get current collectionID and current document(pictart) id.
-    const collectionId = params['type'] != null && params['type'] != 'share' ? params['type'] : getCollectionUuidFromName(selectedCollection);
+    const collectionId = params['type'] != null && params['type'] != 'share' ? params['type'] : getSelectedCollectionUuid();
     const docId = params['type'] != null && params['type'] != 'share' ? params['id']: currentDocumentData.id;
    
     const copyOfData = JSON.parse(JSON.stringify(data)); // deep copy
@@ -335,7 +374,7 @@ function SaveAnalysisFirestore({ analysis, saveThumbnail, data, callBacks,curren
     event.preventDefault();
 
     // get current collectionID and current document(pictart) id.
-    const collectionId = params['type'] != null && params['type'] != 'share' ? params['type'] : getCollectionUuidFromName(selectedCollection);
+    const collectionId = params['type'] != null && params['type'] != 'share' ? params['type'] : getSelectedCollectionUuid();
     const docId = params['type'] != null && params['type'] != 'share' ? params['id']: currentDocumentData.id;;
 
     firebase.firestore
@@ -404,7 +443,7 @@ function SaveAnalysisFirestore({ analysis, saveThumbnail, data, callBacks,curren
     event.preventDefault();
     setSaveAsNewVersionModalOpenToFalse(false);
 
-    const collectionId = params['type'] != null && params['type'] != 'share' ? params['type'] : getCollectionUuidFromName(selectedCollection);
+    const collectionId = params['type'] != null && params['type'] != 'share' ? params['type'] : getSelectedCollectionUuid();
 
     let parentDocId;
     if(params['type'] != null && params['type'] != 'share'){
@@ -618,9 +657,11 @@ function SaveAnalysisFirestore({ analysis, saveThumbnail, data, callBacks,curren
         <Select
           ref={selectRef}
           id="collections-dropdown"
-          placeholder={selectedCollection}
-          value={"Select a collection"}
+          placeholder={selectedCollectionName || "Select a collection"}
+          value={null /* never a chosen option: the placeholder shows the selected name */}
           options={getCollectionOptions()}
+          // The open list must cover the buttons below it, which sit on their own layer (z-index 1).
+          styles={{ menu: (base) => ({ ...base, zIndex: 1000 }) }}
           onChange={collectionSelectOnChange}
           menuPlacement="auto"
         //styles={colourStyles}
@@ -638,7 +679,7 @@ function SaveAnalysisFirestore({ analysis, saveThumbnail, data, callBacks,curren
           style={customStyles}
           appElement={document.getElementById("root") || undefined}
         >
-          <p> Do you want to save the Pitch Art to {selectedCollection} ?</p>
+          <p> Do you want to save the Pitch Art to {selectedCollectionName} ?</p>
           <p> Enter the following details:</p>
           <input
             className="CreateCollection"
@@ -698,6 +739,7 @@ function SaveAnalysisFirestore({ analysis, saveThumbnail, data, callBacks,curren
               <input
                 className="CreateCollection"
                 name="currentCollectionName"
+                value={createCollectionName}
                 onChange={onChangeCollectionName}
                 type="text"
                 placeholder="Collection Name"
