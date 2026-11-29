@@ -1,19 +1,26 @@
 import "./Collections.css";
 
-import React, { useContext, useEffect, useState } from "react";
+import React, { useContext, useEffect, useRef, useState } from "react";
 import Select from "react-select";
 
 import { NotificationManager } from "react-notifications";
 
 import FirebaseContext from "../Firebase/context";
+import { authHeaders } from "../Firebase/authHeaders";
+import { withAuthorization } from "../Session";
 
 import Header from "../Components/header/Header";
 import CollectionView from "../Components/collections/CollectionView";
+import { limitCollectionName, refusalMessage } from "../Components/collections/collectionNames";
 
 import Modal from "react-modal";
 import { Box } from "@material-ui/core";
 
 const customStyles = {
+  // Above the Materialize buttons, which sit on their own layer (z-index 1).
+  overlay: {
+    zIndex: 1000,
+  },
   content: {
     margin: 0,
     top: "50%",
@@ -25,36 +32,40 @@ const customStyles = {
   },
 };
 
-export default function Collections() {
+// A row from /api/collections, read by position. The server returns only the signed-in user's own
+// collections. LUID names the Firestore collection that holds the collection's words. Names are not
+// unique, so a collection is always chosen by its ID.
+const ID = 0;
+const LUID = 1;
+const NAME = 2;
+
+export function Collections() {
   const firebase = useContext(FirebaseContext);
 
-  const [availableCollections, setAvailableCollections] = useState([
-    [
-      33,
-      "1880f9eb-e274-4093-ac6b-8e7fa9a05a84",
-      "default",
-      " ",
-      " ",
-      "",
-    ],
-  ]);
+  const [availableCollections, setAvailableCollections] = useState<any[]>([]);
+  const [hasLoadedCollections, setHasLoadedCollections] = useState(false);
   const [createCollectionName, setCreateCollectionName] = useState("");
   const [createCollectionDescription, setCreateCollectionDescription] =
     useState("");
 
   const [collectionsUpdated, setCollectionsUpdated] = useState(0);
-  const [selectedCollection, setSelectedCollection] = useState("default");
-  const [selectedCollectionUuid, setSelectedCollectionUuid] = useState("1880f9eb-e274-4093-ac6b-8e7fa9a05a84");
+  // The collection chosen in the drop-down, by its ID.
+  const [selectedCollectionId, setSelectedCollectionId] = useState<number | null>(null);
+  // The collection whose words are shown below (set by View Collection).
+  const [viewedCollection, setViewedCollection] = useState<any[] | null>(null);
   const [words, setWords] = useState([]);
-  const [update, setUpdate] = useState(false);
   const [isError, setIsError] = useState(false);
   const [error, setError] = useState("");
-  const [isLoading, setIsLoading] = useState(true);
+  const [isLoading, setIsLoading] = useState(false);
 
   const [renameModalIsOpen, setRenameModalIsOpen] = useState(false);
   const [renameCollection, setRenameCollection] = useState("");
 
   const [deleteModalIsOpen, setDeleteModalIsOpen] = useState(false);
+
+  // Whether the user was already told about the 50-character limit (see limitCollectionName).
+  const createNameWarned = useRef(false);
+  const renameNameWarned = useRef(false);
 
   const [windowWidth, setWindowWidth] = useState<number>(window.innerWidth)
 
@@ -63,214 +74,237 @@ export default function Collections() {
     window.addEventListener("resize", resizeHandler)
   }, [])
 
-  // call the collections api to get a list of collections
-  // occurs on first render & when collectionsUpdated is changed
+  // Get the signed-in user's collections: on first render & when collectionsUpdated is changed.
+  // The server answers only signed-in callers, so the login token is sent with the request.
   useEffect(() => {
-    fetch(`api/collections`, {
-      method: "GET",
-      headers: {
-        Accept: "application/json",
-        "Content-Type": "application/json",
-      },
-    })
-      .then((res) => {
-        if (res.ok) {
-          console.log(res);
-          return res.json();
+    let cancelled = false;
+    const loadCollections = async () => {
+      try {
+        const loginHeaders = await authHeaders(firebase);
+        const res = await fetch(`/api/collections`, {
+          method: "GET",
+          headers: {
+            Accept: "application/json",
+            "Content-Type": "application/json",
+            ...loginHeaders,
+          },
+        });
+        const data = await res.json();
+        if (!res.ok || !Array.isArray(data.result)) {
+          throw new Error("Error: Unable to get the list of collections.");
         }
-
-        throw new Error("Error: Unable to get the list of collections.");
-      })
-      .then((data) => setAvailableCollections(data.result))
-      .catch((error) => {
-        setIsError(true);
-        setError(error.message);
+        if (!cancelled) {
+          setAvailableCollections(data.result);
+          setHasLoadedCollections(true);
+          setIsError(false);
+        }
+      } catch (error) {
         console.log(error);
-      });
+        if (!cancelled) {
+          setIsError(true);
+          setError("Error: Unable to get the list of collections.");
+        }
+      }
+    };
+    loadCollections();
+    return () => {
+      cancelled = true;
+    };
   }, [collectionsUpdated]);
 
-  // query firestore for documents when the activeCollection is changed
-  useEffect(() => {
-    // check whether the list has changed with update === true
-    if (Object.keys(words).length && !update) {
-      return;
-    }
-    // console.log(
-    //   "Active Collection Changed: " +
-    //     selectedCollection +
-    //     " " +
-    //     availableCollections
-    //   //getCollectionUuidFromName(selectedCollection)
-    // );
-    firebase.firestore
-      .collection(getCollectionUuidFromName(selectedCollection))
-      .get()
-      .then((querySnapshot) => {
-        if (querySnapshot.empty) {
-          setWords([]);
-        } else {
-          querySnapshot.forEach((doc) => {
-            //  creates an array of words in the collection
-            const wordsInCollection = querySnapshot.docs.map((doc) => ({
-              id: doc.id,
-              data: doc.data(),
-            }));
-            setWords(wordsInCollection);
-          });
-        }
-        setUpdate(false);
-      })
-      .then(() => setIsLoading(false))
-      .catch((error) => {
-        console.log("Error getting documents: ", error);
-      });
-  }, [update]);
+  // *** Helper Functions ***
+  const findCollection = (id: number | null) =>
+    availableCollections.find((collection) => collection[ID] === id) || null;
+
+  const selectedCollection = findCollection(selectedCollectionId);
+  const selectedCollectionName = selectedCollection ? selectedCollection[NAME] : "";
+  // After a rename the list holds the new name.
+  const viewedCollectionName = viewedCollection
+    ? (findCollection(viewedCollection[ID]) || viewedCollection)[NAME]
+    : "";
 
   // Create the list of options for the collection select element
-  const getCollectionOptions = () => {
-    let result = [];
-    availableCollections.map((col) => {
-      result = [
-        ...result,
-        {
-          id: col[0],
-          value: col[2],
-          label: col[2],
-        },
-      ];
-    });
-    return result;
+  const getCollectionOptions = () =>
+    availableCollections.map((collection) => ({
+      value: collection[ID],
+      label: collection[NAME],
+    }));
+
+  // Read the words of a collection from Firestore and show them.
+  const loadWords = (collection: any[]) => {
+    setIsLoading(true);
+    firebase.firestore
+      .collection(collection[LUID])
+      .get()
+      .then((querySnapshot) => {
+        setWords(
+          querySnapshot.docs.map((doc) => ({
+            id: doc.id,
+            data: doc.data(),
+          }))
+        );
+        setViewedCollection(collection);
+        setIsLoading(false);
+      })
+      .catch((readError) => {
+        console.log("Error getting documents: ", readError);
+        setIsLoading(false);
+        NotificationManager.error("Unable to open the collection.");
+      });
   };
 
-  // *** Event Handlers ***
-  // Create a collection
-  const handleCreateCollection = async (event: any) => {
-    event.preventDefault();
-    const formData = new FormData();
-    formData.append("collection_name", createCollectionName);
-    formData.append("owner_id", firebase.auth.currentUser.email);
-    formData.append("collection_description", createCollectionDescription);
-    const response = await fetch(`/api/collections`, {
-      method: "POST",
-      headers: {
-        Accept: "application/json",
-      },
-      body: formData,
-    });
-    const body = await response.json();
-    // console.log(response.body);
-    setCreateCollectionName("");
-    setCollectionsUpdated(collectionsUpdated + 1);
-
-    if (response.status == 200) {
-      NotificationManager.success("Added collection successfully!");
-    } else {
-      NotificationManager.error("Adding collection failed!");
-    }
-  };
-
-  // sets state for the currently selected option...changing this causes
-  // the CollectionView component to re-render
-  const handleViewCollection = (event: any) => {
-    event.preventDefault();
-    //console.log("Calling handleViewCollection");
-    setSelectedCollection(selectedCollection);
-    setUpdate(true);
-
-    setSelectedCollectionUuid(
-      getCollectionUuidFromName(selectedCollection).toString()
-    );
-  };
-
-  // Update a collection name
-  const handleRenameCollection = async (event: any) => {
-    event.preventDefault();
-    setRenameModalIsOpenToFalse();
-
-    let collectionUuid = getCollectionIdFromName(selectedCollection);
-    setSelectedCollectionUuid(collectionUuid.toString());
-
-    const formData = new FormData();
-    formData.append("collection_name", renameCollection);
-    const response = await fetch(`/api/collections/` + collectionUuid, {
-      method: "PUT",
-      headers: {
-        Accept: "application/json",
-      },
-      body: formData,
-    });
-    const body = await response.json();
-
-    //console.log("Handle Rename Collection: " + renameCollection);
-
-    if (response.status == 200) {
-      setSelectedCollection(renameCollection);
-      setCollectionsUpdated(collectionsUpdated + 1);
-      NotificationManager.success("Collection name updated successfully!");
-    } else {
-      NotificationManager.error("Renaming collection failed!");
-    }
-  };
-
-  // Delete a collection
-  const handleDeleteCollection = async (event: any) => {
-    event.preventDefault();
-    const formData = new FormData();
-    formData.append("collection_name", selectedCollection);
-    const response = await fetch(`/api/collections`, {
-      method: "DELETE",
-      headers: {
-        Accept: "application/json",
-      },
-      body: formData,
-    });
-    const body = await response.json();
-
-    const result = firebase.firestore
-      .collection(selectedCollectionUuid)
+  // Remove a deleted collection's words and their thumbnails.
+  const deleteWordsOf = (collectionLuid: string) => {
+    firebase.firestore
+      .collection(collectionLuid)
       .get()
       .then((querySnapshot) => {
         querySnapshot.forEach((doc) => {
-          //check if owner is the one deleting.
-          //const uid = firebase.auth.currentUser.email;
-
           doc.ref.delete();
-          //console.log("deleted: " + doc.id + " from firestore.");
-
           // delete thumbnails - create a reference to the thumbnail then delete it
           const storageRef = firebase.uploadFile();
-          let thumbnailRef = storageRef.child(
-            "thumbnails/" + selectedCollectionUuid + "/" + doc.id
+          const thumbnailRef = storageRef.child(
+            "thumbnails/" + collectionLuid + "/" + doc.id
           );
           thumbnailRef
             .delete()
             .then(() => {
               console.log("Successfully deleted: " + doc.id);
             })
-            .catch((error) => {
+            .catch(() => {
               console.log(
                 "There was an error deleting " + doc.id + " from storage."
               );
             });
         });
+      })
+      .catch((deleteError) => {
+        console.log("Error deleting the words of the collection: ", deleteError);
       });
+  };
 
-    setDeleteModalIsOpenToFalse();
-    setSelectedCollection("default");
-    setWords([]);
+  const warnNothingSelected = () => {
+    NotificationManager.warning("Select one of your collections first.");
+  };
 
-    if (response.status == 200) {
-      NotificationManager.success("Collection deleted successfully!");
-      setSelectedCollection("default");
-      setCollectionsUpdated(collectionsUpdated + 1);
-    } else {
-      NotificationManager.error("Deleting collection failed!");
+  // *** Event Handlers ***
+  // Create a collection (the server makes the signed-in user its owner)
+  const handleCreateCollection = async (event: any) => {
+    event.preventDefault();
+    const formData = new FormData();
+    formData.append("collection_name", createCollectionName);
+    formData.append("collection_description", createCollectionDescription);
+    try {
+      const loginHeaders = await authHeaders(firebase);
+      const response = await fetch(`/api/collections`, {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          ...loginHeaders,
+        },
+        body: formData,
+      });
+      if (response.ok) {
+        setCreateCollectionName("");
+        setCreateCollectionDescription("");
+        setCollectionsUpdated(collectionsUpdated + 1);
+        NotificationManager.success("Added collection successfully!");
+      } else {
+        NotificationManager.error(await refusalMessage(response, "Adding collection failed!"));
+      }
+    } catch (error) {
+      console.log(error);
+      NotificationManager.error("Adding collection failed!");
     }
+  };
+
+  // Show the words of the collection chosen in the drop-down
+  const handleViewCollection = (event: any) => {
+    event.preventDefault();
+    if (!selectedCollection) {
+      warnNothingSelected();
+      return;
+    }
+    loadWords(selectedCollection);
+  };
+
+  // Update a collection name
+  const handleRenameCollection = async (event: any) => {
+    event.preventDefault();
+    setRenameModalIsOpenToFalse();
+    const collection = selectedCollection;
+    if (!collection) {
+      warnNothingSelected();
+      return;
+    }
+
+    const formData = new FormData();
+    formData.append("collection_name", renameCollection);
+    try {
+      const loginHeaders = await authHeaders(firebase);
+      const response = await fetch(`/api/collections/` + collection[ID], {
+        method: "PUT",
+        headers: {
+          Accept: "application/json",
+          ...loginHeaders,
+        },
+        body: formData,
+      });
+      if (response.ok) {
+        setRenameCollection("");
+        setCollectionsUpdated(collectionsUpdated + 1);
+        NotificationManager.success("Collection name updated successfully!");
+      } else {
+        NotificationManager.error(await refusalMessage(response, "Renaming collection failed!"));
+      }
+    } catch (error) {
+      console.log(error);
+      NotificationManager.error("Renaming collection failed!");
+    }
+  };
+
+  // Delete a collection. Its words are removed only after the server has deleted the collection.
+  const handleDeleteCollection = async (event: any) => {
+    event.preventDefault();
+    setDeleteModalIsOpenToFalse();
+    const collection = selectedCollection;
+    if (!collection) {
+      warnNothingSelected();
+      return;
+    }
+
+    try {
+      const loginHeaders = await authHeaders(firebase);
+      const response = await fetch(`/api/collections/` + collection[ID], {
+        method: "DELETE",
+        headers: {
+          Accept: "application/json",
+          ...loginHeaders,
+        },
+      });
+      if (!response.ok) {
+        NotificationManager.error("Deleting collection failed!");
+        return;
+      }
+    } catch (error) {
+      console.log(error);
+      NotificationManager.error("Deleting collection failed!");
+      return;
+    }
+
+    deleteWordsOf(collection[LUID]);
+    setSelectedCollectionId(null);
+    if (viewedCollection && viewedCollection[ID] === collection[ID]) {
+      setViewedCollection(null);
+      setWords([]);
+    }
+    setCollectionsUpdated(collectionsUpdated + 1);
+    NotificationManager.success("Collection deleted successfully!");
   };
 
   // onChange methods for two way binding.
   const onNameChange = (event: any) => {
-    setCreateCollectionName(event.target.value);
+    setCreateCollectionName(limitCollectionName(event.target.value, createNameWarned));
   };
 
   const onDescriptionChange = (event: any) => {
@@ -278,34 +312,21 @@ export default function Collections() {
   };
 
   const onCollectionSelectChange = (event: any) => {
-    setSelectedCollection(event.value);
-    setSelectedCollectionUuid(getCollectionUuidFromName(event.value).toString());
-    //handleViewCollection(event);
+    setSelectedCollectionId(event.value);
   };
 
   const onChangeCollectionName = (event: any) => {
-    setRenameCollection(event.target.value);
-  };
-
-  // *** Helper Functions ***
-  const getCollectionIdFromName = (name: string) => {
-    let result = availableCollections.filter(
-      (collection) => collection[2] === name
-    );
-    return result[0][0];
-  };
-
-  const getCollectionUuidFromName = (name: string) => {
-    //console.log("Find: " + name + "in" + availableCollections);
-    let result = availableCollections.filter(
-      (collection) => collection[2] === name
-    );
-    //console.log(result);
-    return result[0][1];
+    setRenameCollection(limitCollectionName(event.target.value, renameNameWarned));
   };
 
   const setRenameModalIsOpenToTrue = (event: any) => {
     event.preventDefault();
+    if (!selectedCollection) {
+      warnNothingSelected();
+      return;
+    }
+    setRenameCollection("");
+    renameNameWarned.current = false;
     setRenameModalIsOpen(true);
   };
 
@@ -315,6 +336,10 @@ export default function Collections() {
 
   const setDeleteModalIsOpenToTrue = (event: any) => {
     event.preventDefault();
+    if (!selectedCollection) {
+      warnNothingSelected();
+      return;
+    }
     setDeleteModalIsOpen(true);
   };
 
@@ -332,15 +357,15 @@ export default function Collections() {
           {isError && <p>{error}</p>}
           <form
             className="form-collections-view-delete"
-            style={{ 
+            style={{
               flexDirection: (windowWidth < 775) ? 'column' : 'row',
               padding: (windowWidth < 775) ? '0px' : '10px'
             }}
           >
             <Select
               className="collections-dropdown"
-              placeholder={selectedCollection}
-              value={"Select a collection"}
+              placeholder={selectedCollectionName || "Select a collection"}
+              value={null /* never a chosen option: the placeholder shows the selected name */}
               options={getCollectionOptions()}
               onChange={onCollectionSelectChange}
               styles={{ container: (prior) => ({
@@ -378,9 +403,10 @@ export default function Collections() {
                 <input
                   className="collectionRename"
                   name="currentCollectionName"
+                  value={renameCollection}
                   onChange={onChangeCollectionName}
                   type="text"
-                  placeholder={selectedCollection}
+                  placeholder={selectedCollectionName}
                   required
                 />
                 <div className="collectionRename-cancel-save">
@@ -404,7 +430,7 @@ export default function Collections() {
               style={customStyles}
               appElement={document.getElementById("root") || undefined}
             >
-              <p>Are you sure you want to delete "{selectedCollection}"</p>
+              <p>Are you sure you want to delete "{selectedCollectionName}"</p>
               <div className="col s4">
                 <div className="collection-delete-yes-no">
                   <button
@@ -430,7 +456,7 @@ export default function Collections() {
           <form
             onSubmit={handleCreateCollection}
             className="form-collections-create"
-            style={{ 
+            style={{
               flexDirection: (windowWidth < 775) ? 'column' : 'row',
               justifyContent: (windowWidth < 775) ? 'center' : 'left',
             }}
@@ -468,12 +494,20 @@ export default function Collections() {
 
       {/* View of Collection w/ filtering capability */}
       <div className="page-collections-view">
-        {words && (
+        {viewedCollection && (
           <CollectionView
             words={words}
-            selectedCollection={selectedCollection}
-            selectedCollectionUuid={selectedCollectionUuid}
+            selectedCollection={viewedCollectionName}
+            selectedCollectionUuid={viewedCollection[LUID]}
           />
+        )}
+
+        {!viewedCollection && !isLoading && hasLoadedCollections && (
+          <p className="page-collections-hint">
+            {availableCollections.length === 0
+              ? "You have no collections yet. Create one above."
+              : "Select one of your collections and click View Collection."}
+          </p>
         )}
 
         {isLoading && <p>Loading collection...</p>}
@@ -481,3 +515,7 @@ export default function Collections() {
     </div>
   );
 }
+
+const authCondition = (authUser: any) => !!authUser;
+
+export default withAuthorization(authCondition)(Collections);

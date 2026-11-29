@@ -3,61 +3,140 @@ import uuid
 
 from metilda import app
 from .Postgres import Postgres
+from . import login_checks
 
 
-@app.route('/api/collections', methods=["GET", "POST", "DELETE"])
-@app.route('/api/collections/<id>', methods=["PUT"])
-def getOrCreate_Collections(id = "0"):
-    req_method = request.method
+###########################################################################
+############################## Collections ################################
+###########################################################################
+# A collection belongs to the account that created it: OWNER_ID holds that account's email.
+# Every action needs a valid login, and a signed-in user only ever sees, renames or deletes their
+# own collections. The owner always comes from the verified login, never from the form or the URL.
+# Rows keep the positions the website reads: id, luid, name, owner, created at, description.
+# A collection's words live in Firestore under its luid; the website removes them after a delete.
+# One account cannot have two collections with the same name (upper/lower case and spacing are
+# ignored); different accounts may use the same name.
 
-    if req_method == "GET":
-        with Postgres() as connection:
-            postgres_select_query = """ SELECT * FROM COLLECTIONS """
-            filter_values=()
-            results = connection.execute_select_query(postgres_select_query,(filter_values,))
-            # print(results)
-        return jsonify({'result': results})
+COLLECTION_NAME_MAX_LENGTH = 50  # COLLECTION_NAME is VARCHAR(50)
 
-    elif req_method == "POST":
-        with Postgres() as connection:
-            tmp_uuid = str(uuid.uuid4())
-            postgres_insert_query = """ INSERT INTO collections (COLLECTION_ID, COLLECTION_NAME, OWNER_ID, CREATED_AT, COLLECTION_DESCRIPTION, COLLECTION_LUID) VALUES (DEFAULT, %s, %s, CURRENT_TIMESTAMP, %s, %s ) RETURNING COLLECTION_ID """
-            record_to_insert = (request.form['collection_name'],request.form['owner_id'],request.form['collection_description'], tmp_uuid  )
-            last_row_id = connection.execute_insert_query(postgres_insert_query, record_to_insert)
-        
-        # if query does not return last_row_id return error
-        if last_row_id is None:
-            return Response("{'result': 'query unsuccessful'}", status=500, mimetype='application/json')
-        else:
-            return jsonify({'result': tmp_uuid})
 
-    elif req_method == "DELETE":
-        with Postgres() as connection:
-            postgres_delete_query = """ DELETE FROM collections WHERE COLLECTION_NAME = %s """
-            result = connection.execute_update_query(postgres_delete_query, (request.form['collection_name'], ) )
+def _clean_name(raw):
+    """The name as it is saved: no spaces around it, and single spaces inside it."""
+    return ' '.join((raw or '').split())
 
-        # if results = 1 then success, if none then failed
-        #TODO: Figure out why this doesn't work when there is data in the "{}"
-        if result is None:
-            return Response("{}", status=500, mimetype='application/json')
-        else:
-            return jsonify({'result': 'success'})
-            
-    elif req_method == "PUT":
-        print("calling update...")
-        req_method = request.method
-        if req_method == "PUT":
-            print("updating collection")
-            with Postgres() as connection:
-                postgres_delete_query = """ UPDATE collections SET COLLECTION_NAME = %s WHERE COLLECTION_ID =  """ + id
-                result = connection.execute_update_query(postgres_delete_query, (request.form['collection_name'], ) )
 
-            # if results = 1 then success, if none then failed
-            #TODO: Figure out why this doesn't work when there is data in the "{}"
-            if result is None:
-                return Response("{}", status=500, mimetype='application/json')
-            else:
-                return jsonify({'result': 'success'})
+def _collection_name_problem(name):
+    """Why the (cleaned) name cannot be used, or None when it is fine."""
+    if not name:
+        return 'a collection name is required'
+    if len(name) > COLLECTION_NAME_MAX_LENGTH:
+        return 'a collection name can have at most {} characters'.format(COLLECTION_NAME_MAX_LENGTH)
+    return None
+
+
+def _name_taken(connection, caller, name, except_collection_id=None):
+    """True when another of the caller's collections already has this name, False when not,
+    None when the database could not be read."""
+    if except_collection_id is None:
+        rows = connection.execute_select_query(
+            """ SELECT COLLECTION_NAME FROM COLLECTIONS WHERE LOWER(OWNER_ID) = %s """,
+            (caller,))
+    else:
+        rows = connection.execute_select_query(
+            """ SELECT COLLECTION_NAME FROM COLLECTIONS WHERE LOWER(OWNER_ID) = %s AND COLLECTION_ID <> %s """,
+            (caller, except_collection_id))
+    if rows is None:
+        return None
+    wanted = name.lower()
+    return any(_clean_name(row[0]).lower() == wanted for row in rows)
+
+
+def _name_taken_message(name):
+    return 'you already have a collection named "{}"'.format(name)
+
+
+@app.route('/api/collections', methods=["GET"])
+def get_collections():
+    caller = login_checks.get_caller_email()
+    if caller is None:
+        return login_checks._refuse(401, 'login required')
+    with Postgres() as connection:
+        results = connection.execute_select_query(
+            """ SELECT COLLECTION_ID, COLLECTION_LUID, COLLECTION_NAME, OWNER_ID, CREATED_AT, COLLECTION_DESCRIPTION
+                FROM COLLECTIONS WHERE LOWER(OWNER_ID) = %s ORDER BY COLLECTION_ID """,
+            (caller,))
+    if results is None:
+        return login_checks._refuse(500, 'could not read the collections')
+    return jsonify({'result': results})
+
+
+@app.route('/api/collections', methods=["POST"])
+def create_collection():
+    caller = login_checks.get_caller_email()
+    if caller is None:
+        return login_checks._refuse(401, 'login required')
+    name = _clean_name(request.form.get('collection_name', ''))
+    problem = _collection_name_problem(name)
+    if problem:
+        return login_checks._refuse(400, problem)
+    description = request.form.get('collection_description', '')
+    collection_luid = str(uuid.uuid4())
+    with Postgres() as connection:
+        taken = _name_taken(connection, caller, name)
+        if taken is None:
+            return login_checks._refuse(500, 'could not create the collection')
+        if taken:
+            return login_checks._refuse(409, _name_taken_message(name))
+        new_id = connection.execute_insert_query(
+            """ INSERT INTO COLLECTIONS (COLLECTION_ID, COLLECTION_NAME, OWNER_ID, CREATED_AT, COLLECTION_DESCRIPTION, COLLECTION_LUID)
+                VALUES (DEFAULT, %s, %s, CURRENT_TIMESTAMP, %s, %s) RETURNING COLLECTION_ID """,
+            (name, caller, description, collection_luid))
+    if new_id is None:
+        return login_checks._refuse(500, 'could not create the collection')
+    return jsonify({'result': collection_luid})
+
+
+@app.route('/api/collections/<int:collection_id>', methods=["PUT"])
+def rename_collection(collection_id):
+    caller = login_checks.get_caller_email()
+    if caller is None:
+        return login_checks._refuse(401, 'login required')
+    name = _clean_name(request.form.get('collection_name', ''))
+    problem = _collection_name_problem(name)
+    if problem:
+        return login_checks._refuse(400, problem)
+    with Postgres() as connection:
+        # The collection's own name does not count, so changing only upper/lower case is allowed.
+        taken = _name_taken(connection, caller, name, except_collection_id=collection_id)
+        if taken is None:
+            return login_checks._refuse(500, 'could not rename the collection')
+        if taken:
+            return login_checks._refuse(409, _name_taken_message(name))
+        renamed = connection.execute_update_query(
+            """ UPDATE COLLECTIONS SET COLLECTION_NAME = %s WHERE COLLECTION_ID = %s AND LOWER(OWNER_ID) = %s """,
+            (name, collection_id, caller))
+    if renamed is None:
+        return login_checks._refuse(500, 'could not rename the collection')
+    if renamed == 0:
+        # Someone else's collection gets the same answer as a missing one: nothing about it is revealed.
+        return login_checks._refuse(404, 'collection not found')
+    return jsonify({'result': 'success'})
+
+
+@app.route('/api/collections/<int:collection_id>', methods=["DELETE"])
+def delete_collection(collection_id):
+    caller = login_checks.get_caller_email()
+    if caller is None:
+        return login_checks._refuse(401, 'login required')
+    with Postgres() as connection:
+        deleted = connection.execute_update_query(
+            """ DELETE FROM COLLECTIONS WHERE COLLECTION_ID = %s AND LOWER(OWNER_ID) = %s """,
+            (collection_id, caller))
+    if deleted is None:
+        return login_checks._refuse(500, 'could not delete the collection')
+    if deleted == 0:
+        return login_checks._refuse(404, 'collection not found')
+    return jsonify({'result': 'success'})
 
 
 ###########################################################################
