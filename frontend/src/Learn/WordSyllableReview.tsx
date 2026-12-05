@@ -199,13 +199,14 @@ export class WordSyllableReview extends React.Component<Props, State> {
       .getWordsBySyllableCount(numSyllables, accentIndex)
       .then((res) => {
         console.log(res.data);
+        const words = res.data || [];
         this.setState({
-          words: res.data,
-          minPitch: res.data[0].minPitch,
-          maxPitch: res.data[0].maxPitch,
+          words,
+          minPitch: words[0] ? words[0].minPitch : this.state.minPitch,
+          maxPitch: words[0] ? words[0].maxPitch : this.state.maxPitch,
         });
 
-        this.getPreviousRecordings();
+        this.getPreviousRecordings(words, 0);
         this.setState({ loading: false });
       });
   }
@@ -226,13 +227,14 @@ export class WordSyllableReview extends React.Component<Props, State> {
       wordSyllableService
         .getWordsBySyllableCount(numSyllables, accentIndex)
         .then((res) => {
+          const words = res.data || [];
           this.setState({
             activeWordIndex: 0,
-            words: res.data,
-            minPitch: res.data[0].minPitch,
-            maxPitch: res.data[0].maxPitch,
+            words,
+            minPitch: words[0] ? words[0].minPitch : this.state.minPitch,
+            maxPitch: words[0] ? words[0].maxPitch : this.state.maxPitch,
           });
-          this.getPreviousRecordings();
+          this.getPreviousRecordings(words, 0);
           this.resetSamplePitch();
           this.resetSlider(0);
           this.toggleChanged("showRedDot", false);
@@ -281,12 +283,17 @@ export class WordSyllableReview extends React.Component<Props, State> {
       userPitchValueLists: [],
     });
   };
-  getPreviousRecordings = async () => {
-    this.setState({
-      previousRecordings: [],
-    });
-    const recordingWordName =
-      this.state.words[this.state.activeWordIndex].uploadId;
+  getPreviousRecordings = async (
+    words = this.state.words,
+    wordIndex = this.state.activeWordIndex
+  ) => {
+    this.setState({ previousRecordings: [] });
+
+    const recordingWordName = words?.[wordIndex]?.uploadId;
+
+    if (!recordingWordName) {
+      return;
+    }
     const storageRef = this.props.firebase.uploadFile();
     const uid = this.props.firebase.auth.currentUser.email;
     const fileRef = storageRef.child(uid + "/Recordings/" + recordingWordName);

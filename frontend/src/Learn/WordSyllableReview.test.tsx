@@ -1,3 +1,20 @@
+jest.mock("../PitchArtWizard/PitchArtViewer/PitchArtDrawingWindow", () => {
+  const React = require("react");
+  function PitchArtDrawingWindow() {
+    return React.createElement("div");
+  }
+  return { __esModule: true, default: PitchArtDrawingWindow };
+});
+
+jest.mock("../Create/AudioAnalysis", () => {
+  const React = require("react");
+  function AudioAnalysis() {
+    return React.createElement("div");
+  }
+  AudioAnalysis.formatAudioUrl = () => "";
+  return { __esModule: true, default: AudioAnalysis };
+});
+
 import { shallow } from "enzyme";
 import * as React from "react";
 import { expect } from "../setupTests";
@@ -214,6 +231,44 @@ describe("WordSyllableReview", () => {
     expect(instance.pageTitle()).to.be.equal(
       "2 Syllables, Accent NaN syllable"
     );
+  });
+
+  it("does not throw when previous recordings load before any word is saved", async () => {
+    const subject = shallowRender({ location, match: testMatch });
+    subject.setState({ words: [], activeWordIndex: 0 });
+    const instance = subject.instance() as WordSyllableReview;
+    let error: Error | null = null;
+    try {
+      await instance.getPreviousRecordings();
+    } catch (caught) {
+      error = caught as Error;
+    }
+    expect(error).to.equal(null);
+    expect(subject.state("previousRecordings")).to.deep.equal([]);
+  });
+
+  it("uses the fetched word list when state still has no words", async () => {
+    const paths: string[] = [];
+    const firebaseDouble = {
+      auth: { currentUser: { email: "student@uw.edu" } },
+      uploadFile: () => ({
+        child: (path: string) => {
+          paths.push(path);
+          return { listAll: () => Promise.resolve({ items: [] }) };
+        },
+      }),
+    };
+    const subject = shallowRender({
+      location,
+      match: testMatch,
+      firebase: firebaseDouble,
+    });
+    subject.setState({ words: [], activeWordIndex: 0 });
+    const instance = subject.instance() as WordSyllableReview;
+    await instance.getPreviousRecordings(mockWords, 0);
+    expect(paths).to.deep.equal([
+      "student@uw.edu/Recordings/PHEOP019 onni.wav",
+    ]);
   });
 
   it("clicking delete previous recording should not delete a recording if user cancels delete action", () => {
