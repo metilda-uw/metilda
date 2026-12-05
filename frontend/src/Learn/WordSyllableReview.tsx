@@ -206,13 +206,18 @@ export class WordSyllableReview extends React.Component<Props, State> {
           maxPitch: words[0] ? words[0].maxPitch : this.state.maxPitch,
         });
 
-        this.getPreviousRecordings(words, 0);
         this.setState({ loading: false });
       });
   }
   componentDidUpdate(prevProps: Props, prevState: State) {
-    if (this.state.activeWordIndex !== prevState.activeWordIndex) {
+    if (
+      this.state.words !== prevState.words ||
+      this.state.activeWordIndex !== prevState.activeWordIndex
+    ) {
       this.getPreviousRecordings();
+    }
+
+    if (this.state.activeWordIndex !== prevState.activeWordIndex) {
       this.resetSamplePitch();
       this.resetSlider(prevState.activeWordIndex);
       this.toggleChanged("showRedDot", false);
@@ -234,7 +239,6 @@ export class WordSyllableReview extends React.Component<Props, State> {
             minPitch: words[0] ? words[0].minPitch : this.state.minPitch,
             maxPitch: words[0] ? words[0].maxPitch : this.state.maxPitch,
           });
-          this.getPreviousRecordings(words, 0);
           this.resetSamplePitch();
           this.resetSlider(0);
           this.toggleChanged("showRedDot", false);
@@ -283,13 +287,13 @@ export class WordSyllableReview extends React.Component<Props, State> {
       userPitchValueLists: [],
     });
   };
-  getPreviousRecordings = async (
-    words = this.state.words,
-    wordIndex = this.state.activeWordIndex
-  ) => {
-    this.setState({ previousRecordings: [] });
+  getPreviousRecordings = async () => {
+    this.setState({
+      previousRecordings: [],
+    });
 
-    const recordingWordName = words?.[wordIndex]?.uploadId;
+    const recordingWordName =
+      this.state.words?.[this.state.activeWordIndex]?.uploadId;
 
     if (!recordingWordName) {
       return;

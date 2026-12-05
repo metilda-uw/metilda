@@ -233,42 +233,48 @@ describe("WordSyllableReview", () => {
     );
   });
 
-  it("does not throw when previous recordings load before any word is saved", async () => {
-    const subject = shallowRender({ location, match: testMatch });
-    subject.setState({ words: [], activeWordIndex: 0 });
-    const instance = subject.instance() as WordSyllableReview;
-    let error: Error | null = null;
-    try {
-      await instance.getPreviousRecordings();
-    } catch (caught) {
-      error = caught as Error;
-    }
-    expect(error).to.equal(null);
-    expect(subject.state("previousRecordings")).to.deep.equal([]);
-  });
-
-  it("uses the fetched word list when state still has no words", async () => {
-    const paths: string[] = [];
-    const firebaseDouble = {
-      auth: { currentUser: { email: "student@uw.edu" } },
-      uploadFile: () => ({
-        child: (path: string) => {
-          paths.push(path);
-          return { listAll: () => Promise.resolve({ items: [] }) };
-        },
-      }),
-    };
+  it("does not load recordings when no word is selected", async () => {
     const subject = shallowRender({
       location,
       match: testMatch,
-      firebase: firebaseDouble,
     });
-    subject.setState({ words: [], activeWordIndex: 0 });
+
+    subject.setState({
+      words: [],
+      activeWordIndex: 0,
+    });
+
     const instance = subject.instance() as WordSyllableReview;
-    await instance.getPreviousRecordings(mockWords, 0);
-    expect(paths).to.deep.equal([
-      "student@uw.edu/Recordings/PHEOP019 onni.wav",
-    ]);
+
+    await instance.getPreviousRecordings();
+
+    expect(subject.state("previousRecordings")).to.deep.equal([]);
+  });
+
+  it("loads recordings when the word list is updated", () => {
+    const subject = shallowRender({
+      location,
+      match: testMatch,
+    });
+
+    const instance = subject.instance() as WordSyllableReview;
+    const previousState = { ...instance.state };
+
+    const loadRecordings = sinon
+      .stub(instance, "getPreviousRecordings")
+      .resolves();
+
+    subject.setState({ words: mockWords });
+
+    instance.componentDidUpdate(
+      instance.props,
+      previousState
+    );
+
+    expect(loadRecordings.calledOnce).to.equal(true);
+    expect(instance.state.words).to.deep.equal(mockWords);
+
+    loadRecordings.restore();
   });
 
   it("clicking delete previous recording should not delete a recording if user cancels delete action", () => {
