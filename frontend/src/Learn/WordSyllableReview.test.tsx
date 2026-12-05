@@ -234,9 +234,11 @@ describe("WordSyllableReview", () => {
   });
 
   it("does not load recordings when no word is selected", async () => {
+    const paths: string[] = [];
     const subject = shallowRender({
       location,
       match: testMatch,
+      firebase: recordingFirebase(paths),
     });
 
     subject.setState({
@@ -248,7 +250,94 @@ describe("WordSyllableReview", () => {
 
     await instance.getPreviousRecordings();
 
+    expect(paths).to.deep.equal([]);
     expect(subject.state("previousRecordings")).to.deep.equal([]);
+  });
+
+  it("does not load recordings when the word list is missing", async () => {
+    const paths: string[] = [];
+    const subject = shallowRender({
+      location,
+      match: testMatch,
+      firebase: recordingFirebase(paths),
+    });
+
+    subject.setState({
+      words: undefined,
+      activeWordIndex: 0,
+    });
+
+    const instance = subject.instance() as WordSyllableReview;
+
+    await instance.getPreviousRecordings();
+
+    expect(paths).to.deep.equal([]);
+    expect(subject.state("previousRecordings")).to.deep.equal([]);
+  });
+
+  it("does not load recordings when the selected index is past the word list", async () => {
+    const paths: string[] = [];
+    const subject = shallowRender({
+      location,
+      match: testMatch,
+      firebase: recordingFirebase(paths),
+    });
+
+    subject.setState({
+      words: [mockWords[0]],
+      activeWordIndex: 5,
+    });
+
+    const instance = subject.instance() as WordSyllableReview;
+
+    await instance.getPreviousRecordings();
+
+    expect(paths).to.deep.equal([]);
+    expect(subject.state("previousRecordings")).to.deep.equal([]);
+  });
+
+  it("does not load recordings when the selected word has no upload id", async () => {
+    const paths: string[] = [];
+    const wordWithoutUploadId = { ...mockWords[0], uploadId: "" };
+    const subject = shallowRender({
+      location,
+      match: testMatch,
+      firebase: recordingFirebase(paths),
+    });
+
+    subject.setState({
+      words: [wordWithoutUploadId],
+      activeWordIndex: 0,
+    });
+
+    const instance = subject.instance() as WordSyllableReview;
+
+    await instance.getPreviousRecordings();
+
+    expect(paths).to.deep.equal([]);
+    expect(subject.state("previousRecordings")).to.deep.equal([]);
+  });
+
+  it("loads recordings for a word that has an upload id", async () => {
+    const paths: string[] = [];
+    const subject = shallowRender({
+      location,
+      match: testMatch,
+      firebase: recordingFirebase(paths),
+    });
+
+    subject.setState({
+      words: mockWords,
+      activeWordIndex: 0,
+    });
+
+    const instance = subject.instance() as WordSyllableReview;
+
+    await instance.getPreviousRecordings();
+
+    expect(paths).to.deep.equal([
+      "student@uw.edu/Recordings/PHEOP019 onni.wav",
+    ]);
   });
 
   it("loads recordings when the word list is updated", () => {
@@ -275,6 +364,94 @@ describe("WordSyllableReview", () => {
     expect(instance.state.words).to.deep.equal(mockWords);
 
     loadRecordings.restore();
+  });
+
+  it("loads recordings when the selected word changes", () => {
+    const subject = shallowRender({
+      location,
+      match: testMatch,
+    });
+
+    subject.setState({ words: mockWords, activeWordIndex: 0 });
+
+    const instance = subject.instance() as WordSyllableReview;
+    const previousState = { ...instance.state };
+
+    const loadRecordings = sinon
+      .stub(instance, "getPreviousRecordings")
+      .resolves();
+
+    subject.setState({ activeWordIndex: 1 });
+
+    instance.componentDidUpdate(
+      instance.props,
+      previousState
+    );
+
+    expect(loadRecordings.calledOnce).to.equal(true);
+
+    loadRecordings.restore();
+  });
+
+  it("does not load recordings when the word list and selected word stay the same", () => {
+    const subject = shallowRender({
+      location,
+      match: testMatch,
+    });
+
+    subject.setState({ words: mockWords, activeWordIndex: 0 });
+
+    const instance = subject.instance() as WordSyllableReview;
+    const previousState = { ...instance.state };
+
+    const loadRecordings = sinon
+      .stub(instance, "getPreviousRecordings")
+      .resolves();
+
+    subject.setState({ loading: false });
+
+    instance.componentDidUpdate(
+      instance.props,
+      previousState
+    );
+
+    expect(loadRecordings.called).to.equal(false);
+
+    loadRecordings.restore();
+  });
+
+  it("shows a message when the selected word is missing", () => {
+    const subject = shallowRender({
+      location,
+      match: testMatch,
+    });
+
+    subject.setState({
+      words: [],
+      activeWordIndex: 0,
+      loading: false,
+    });
+
+    expect(subject.text()).to.equal("No words found.");
+  });
+
+  it("does not reset the slider when the selected word is missing", async () => {
+    const subject = shallowRender({
+      location,
+      match: testMatch,
+    });
+
+    subject.setState({
+      words: [],
+      activeWordIndex: 0,
+      resetDone: false,
+    });
+
+    const instance = subject.instance() as WordSyllableReview;
+
+    await instance.resetSlider(0);
+
+    expect(subject.state("resetDone")).to.equal(false);
   });
 
   it("clicking delete previous recording should not delete a recording if user cancels delete action", () => {
@@ -307,6 +484,18 @@ interface OptionalProps {
   history?: any;
   location?: any;
   match?: any;
+}
+
+function recordingFirebase(paths: string[]) {
+  return {
+    auth: { currentUser: { email: "student@uw.edu" } },
+    uploadFile: () => ({
+      child: (path: string) => {
+        paths.push(path);
+        return { listAll: () => Promise.resolve({ items: [] }) };
+      },
+    }),
+  };
 }
 
 function shallowRender(props: OptionalProps) {

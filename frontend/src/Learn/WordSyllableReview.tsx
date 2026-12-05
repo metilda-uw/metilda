@@ -255,6 +255,10 @@ export class WordSyllableReview extends React.Component<Props, State> {
   }
 
   resetSlider = async (wordIndex: number) => {
+    if (!this.state.words?.[wordIndex]) {
+      return;
+    }
+
     if (this.state.resetDone === false) {
       this.resetPitchSlider(wordIndex);
       this.resetSpeedSlider(wordIndex);
@@ -872,6 +876,10 @@ export class WordSyllableReview extends React.Component<Props, State> {
   render() {
     if (this.state.loading) {
       return <div className="metilda-page-content">Loading...</div>;
+    }
+
+    if (!this.state.words?.[this.state.activeWordIndex]) {
+      return <div className="metilda-page-content">No words found.</div>;
     }
 
     const speakers: Speaker[] = [
