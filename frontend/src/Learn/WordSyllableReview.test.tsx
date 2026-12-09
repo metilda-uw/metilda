@@ -1,3 +1,14 @@
+import { shallow } from "enzyme";
+import * as React from "react";
+import { expect } from "../setupTests";
+import sinon from "sinon";
+import { WordSyllableReview, Props } from "./WordSyllableReview";
+import Firebase from "../Firebase/firebase";
+import Header from "../Components/header/Header";
+import PitchArtPrevPitchValueToggle from "./PitchArtPrevPitchValueToggle";
+import PlayerBar from "../PitchArtWizard/AudioViewer/PlayerBar";
+import PitchArtDrawingWindow from "../PitchArtWizard/PitchArtViewer/PitchArtDrawingWindow";
+
 jest.mock("../PitchArtWizard/PitchArtViewer/PitchArtDrawingWindow", () => {
   const React = require("react");
   function PitchArtDrawingWindow() {
@@ -14,17 +25,6 @@ jest.mock("../Create/AudioAnalysis", () => {
   AudioAnalysis.formatAudioUrl = () => "";
   return { __esModule: true, default: AudioAnalysis };
 });
-
-import { shallow } from "enzyme";
-import * as React from "react";
-import { expect } from "../setupTests";
-import sinon from "sinon";
-import { WordSyllableReview, Props } from "./WordSyllableReview";
-import Firebase from "../Firebase/firebase";
-import Header from "../Components/header/Header";
-import PitchArtPrevPitchValueToggle from "./PitchArtPrevPitchValueToggle";
-import PlayerBar from "../PitchArtWizard/AudioViewer/PlayerBar";
-import PitchArtDrawingWindow from "../PitchArtWizard/PitchArtViewer/PitchArtDrawingWindow";
 
 const mockedFetch = sinon.stub(window, "fetch");
 
