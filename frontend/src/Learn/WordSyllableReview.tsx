@@ -199,19 +199,25 @@ export class WordSyllableReview extends React.Component<Props, State> {
       .getWordsBySyllableCount(numSyllables, accentIndex)
       .then((res) => {
         console.log(res.data);
+        const words = res.data || [];
         this.setState({
-          words: res.data,
-          minPitch: res.data[0].minPitch,
-          maxPitch: res.data[0].maxPitch,
+          words,
+          minPitch: words[0] ? words[0].minPitch : this.state.minPitch,
+          maxPitch: words[0] ? words[0].maxPitch : this.state.maxPitch,
         });
 
-        this.getPreviousRecordings();
         this.setState({ loading: false });
       });
   }
   componentDidUpdate(prevProps: Props, prevState: State) {
-    if (this.state.activeWordIndex !== prevState.activeWordIndex) {
+    if (
+      this.state.words !== prevState.words ||
+      this.state.activeWordIndex !== prevState.activeWordIndex
+    ) {
       this.getPreviousRecordings();
+    }
+
+    if (this.state.activeWordIndex !== prevState.activeWordIndex) {
       this.resetSamplePitch();
       this.resetSlider(prevState.activeWordIndex);
       this.toggleChanged("showRedDot", false);
@@ -226,13 +232,13 @@ export class WordSyllableReview extends React.Component<Props, State> {
       wordSyllableService
         .getWordsBySyllableCount(numSyllables, accentIndex)
         .then((res) => {
+          const words = res.data || [];
           this.setState({
             activeWordIndex: 0,
-            words: res.data,
-            minPitch: res.data[0].minPitch,
-            maxPitch: res.data[0].maxPitch,
+            words,
+            minPitch: words[0] ? words[0].minPitch : this.state.minPitch,
+            maxPitch: words[0] ? words[0].maxPitch : this.state.maxPitch,
           });
-          this.getPreviousRecordings();
           this.resetSamplePitch();
           this.resetSlider(0);
           this.toggleChanged("showRedDot", false);
@@ -249,6 +255,10 @@ export class WordSyllableReview extends React.Component<Props, State> {
   }
 
   resetSlider = async (wordIndex: number) => {
+    if (!this.state.words?.[wordIndex]) {
+      return;
+    }
+
     if (this.state.resetDone === false) {
       this.resetPitchSlider(wordIndex);
       this.resetSpeedSlider(wordIndex);
@@ -285,8 +295,13 @@ export class WordSyllableReview extends React.Component<Props, State> {
     this.setState({
       previousRecordings: [],
     });
+
     const recordingWordName =
-      this.state.words[this.state.activeWordIndex].uploadId;
+      this.state.words?.[this.state.activeWordIndex]?.uploadId;
+
+    if (!recordingWordName) {
+      return;
+    }
     const storageRef = this.props.firebase.uploadFile();
     const uid = this.props.firebase.auth.currentUser.email;
     const fileRef = storageRef.child(uid + "/Recordings/" + recordingWordName);
@@ -861,6 +876,10 @@ export class WordSyllableReview extends React.Component<Props, State> {
   render() {
     if (this.state.loading) {
       return <div className="metilda-page-content">Loading...</div>;
+    }
+
+    if (!this.state.words?.[this.state.activeWordIndex]) {
+      return <div className="metilda-page-content">No words found.</div>;
     }
 
     const speakers: Speaker[] = [
