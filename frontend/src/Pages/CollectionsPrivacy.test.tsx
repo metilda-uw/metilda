@@ -11,7 +11,8 @@ import { Collections } from "./Collections";
 // The Collections page shows only the signed-in user's own collections (the server filters them;
 // see tests/test_controllers/test_collections.py). These tests check what the page sends and does:
 // the login token on every request, no collection opened by itself, a collection always chosen by
-// its id (names are not unique), and a collection's words removed only after the server deleted it.
+// its id (names are not unique), and a collection's words and thumbnails removed by the server, never
+// by the page (once the rules are published, the page could not remove another account's words anyway).
 
 jest.mock("../Components/header/Header", () => () => null);
 jest.mock("../Components/collections/CollectionView", () => {
@@ -215,7 +216,7 @@ describe("Collections page: only the signed-in user's own collections", () => {
     expect(NotificationManager.warning).toHaveBeenCalled();
   });
 
-  it("Delete sends the collection's id with the login token, then removes its words and thumbnails", async () => {
+  it("Delete sends the collection's id with the login token and leaves its words and thumbnails to the server", async () => {
     startServer([row(7, "luid-7", "Mine")]);
     const { firebase, record } = fakeFirebase({ "luid-7": ["w1", "w2"] });
     const wrapper = await openPage(firebase);
@@ -226,8 +227,9 @@ describe("Collections page: only the signed-in user's own collections", () => {
     expect(deleteCall).toBeDefined();
     expect(deleteCall[1].headers.Authorization).toBe("Bearer owner-token");
     expect(callsTo("DELETE", "/api/collections")).toEqual([]);
-    expect(record.deletedWords.sort()).toEqual(["luid-7/w1", "luid-7/w2"]);
-    expect(record.deletedThumbnails.sort()).toEqual(["thumbnails/luid-7/w1", "thumbnails/luid-7/w2"]);
+    expect(record.read).toEqual([]);
+    expect(record.deletedWords).toEqual([]);
+    expect(record.deletedThumbnails).toEqual([]);
     expect(NotificationManager.success).toHaveBeenCalledWith("Collection deleted successfully!");
   });
 

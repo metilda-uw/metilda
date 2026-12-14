@@ -8,7 +8,7 @@ import uuid
 from flask import request, jsonify, send_file, flash,send_file, make_response
 from .Postgres import Postgres
 from .login_checks import admin_required, self_or_admin_required
-from . import login_checks
+from . import firebase_data, login_checks
 from metilda import app
 from metilda.default import MIN_PITCH_HZ, MAX_PITCH_HZ
 from metilda.services import audio_analysis, file_io, praat, utils
@@ -490,13 +490,43 @@ def get_analyses_for_image(image_id):
         results = connection.execute_select_query(postgres_select_query, (filter_values,))
     return jsonify({'result': results})
 
+# The Learn page's Students view, for a verified Teacher or Admin: the list of students, and a
+# student's recordings. The recordings are in the student's own Storage folder, which the Firebase
+# rules keep private to the student, so the server lists them with its admin key and hands out
+# links that expire.
+TEACHER_ROLES = ('Teacher', 'Admin')
+
+
 @app.route('/api/get-all-students', methods=["GET"])
+@login_checks.verified_role_required(*TEACHER_ROLES)
 def get_student_recordings():
     with Postgres() as connection:
         postgres_select_query = """ SELECT USERS.USER_NAME, USERS.USER_ID,USERS.LAST_LOGIN FROM USERS, USER_ROLE WHERE USER_ROLE= %s AND USERS.USER_ID=USER_ROLE.USER_ID"""
         filter_values= ('Student')
         results = connection.execute_select_query(postgres_select_query, (filter_values,))
     return jsonify({'result': results})
+
+
+@app.route('/api/student-recordings/<string:student_email>', methods=["GET"])
+@login_checks.verified_role_required(*TEACHER_ROLES)
+def get_recordings_of_student(student_email):
+    with Postgres() as connection:
+        # Only someone the Students list shows: an account with the Student role. Their Storage
+        # folder is named after the account id exactly as stored, as the page has always read it.
+        rows = connection.execute_select_query(
+            """ SELECT USERS.USER_ID FROM USERS, USER_ROLE WHERE USER_ROLE.USER_ROLE = %s
+                AND USERS.USER_ID = USER_ROLE.USER_ID AND LOWER(USERS.USER_ID) = %s """,
+            ('Student', student_email.lower()))
+    if rows is None:
+        return login_checks._refuse(500, 'could not read the students')
+    if not rows:
+        return login_checks._refuse(404, 'student not found')
+    try:
+        recordings = firebase_data.student_recordings(rows[0][0])
+    except Exception as error:
+        print('Could not list the recordings of a student: {}'.format(type(error).__name__))
+        return login_checks._refuse(500, 'could not read the recordings')
+    return jsonify({'result': recordings})
 
 @app.route('/api/get-user-with-verified-role/<string:user_id>', methods=["GET"])
 def get_admin(user_id):
