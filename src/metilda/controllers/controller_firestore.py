@@ -3,7 +3,7 @@ import uuid
 
 from metilda import app
 from .Postgres import Postgres
-from . import login_checks
+from . import firebase_data, login_checks
 
 
 ###########################################################################
@@ -13,7 +13,10 @@ from . import login_checks
 # Every action needs a valid login, and a signed-in user only ever sees, renames or deletes their
 # own collections. The owner always comes from the verified login, never from the form or the URL.
 # Rows keep the positions the website reads: id, luid, name, owner, created at, description.
-# A collection's words live in Firestore under its luid; the website removes them after a delete.
+# A collection's pitch art lives in Firestore under its luid, and its thumbnails in Storage under
+# thumbnails/<luid>/. The Firebase rules let only the owner named in the collection's owner record
+# reach them; the server writes that record when it creates the collection, and removes the pitch
+# art and thumbnails when the collection is deleted (firebase_data).
 # One account cannot have two collections with the same name (upper/lower case and spacing are
 # ignored); different accounts may use the same name.
 
@@ -55,6 +58,16 @@ def _name_taken_message(name):
     return 'you already have a collection named "{}"'.format(name)
 
 
+def _firebase_step(step, *args):
+    """Run one firebase_data step; True when it worked. A failure is logged by its kind only."""
+    try:
+        step(*args)
+        return True
+    except Exception as error:
+        print('Firebase step {} failed: {}'.format(step.__name__, type(error).__name__))
+        return False
+
+
 @app.route('/api/collections', methods=["GET"])
 def get_collections():
     caller = login_checks.get_caller_email()
@@ -87,11 +100,16 @@ def create_collection():
             return login_checks._refuse(500, 'could not create the collection')
         if taken:
             return login_checks._refuse(409, _name_taken_message(name))
+        # The owner record comes first: without it the Firebase rules would keep even the owner
+        # out of the new collection's pitch art.
+        if not _firebase_step(firebase_data.record_owner, collection_luid, caller):
+            return login_checks._refuse(500, 'could not create the collection')
         new_id = connection.execute_insert_query(
             """ INSERT INTO COLLECTIONS (COLLECTION_ID, COLLECTION_NAME, OWNER_ID, CREATED_AT, COLLECTION_DESCRIPTION, COLLECTION_LUID)
                 VALUES (DEFAULT, %s, %s, CURRENT_TIMESTAMP, %s, %s) RETURNING COLLECTION_ID """,
             (name, caller, description, collection_luid))
     if new_id is None:
+        _firebase_step(firebase_data.forget_owner, collection_luid)
         return login_checks._refuse(500, 'could not create the collection')
     return jsonify({'result': collection_luid})
 
@@ -129,6 +147,19 @@ def delete_collection(collection_id):
     if caller is None:
         return login_checks._refuse(401, 'login required')
     with Postgres() as connection:
+        rows = connection.execute_select_query(
+            """ SELECT COLLECTION_LUID FROM COLLECTIONS WHERE COLLECTION_ID = %s AND LOWER(OWNER_ID) = %s """,
+            (collection_id, caller))
+        if rows is None:
+            return login_checks._refuse(500, 'could not delete the collection')
+        if not rows:
+            # Someone else's collection gets the same answer as a missing one.
+            return login_checks._refuse(404, 'collection not found')
+        luid = rows[0][0]
+        # The pitch art and thumbnails go first. If removing them fails, the collection stays
+        # listed and the owner can simply delete it again.
+        if luid and not _firebase_step(firebase_data.remove_pitch_art, str(luid)):
+            return login_checks._refuse(500, 'could not delete the collection')
         deleted = connection.execute_update_query(
             """ DELETE FROM COLLECTIONS WHERE COLLECTION_ID = %s AND LOWER(OWNER_ID) = %s """,
             (collection_id, caller))

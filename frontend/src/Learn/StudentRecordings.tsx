@@ -1,4 +1,6 @@
 import React from "react";
+import {NotificationManager} from "react-notifications";
+import {authHeaders} from "../Firebase/authHeaders";
 import {withAuthorization} from "../Session";
 import {spinner} from "../Utils/LoadingSpinner";
 import "./StudentRecordings.scss";
@@ -34,6 +36,9 @@ interface RecordingEntity {
 }
 
 export class StudentRecordings extends React.Component <StudentRecordingsProps, State> {
+  // Only the answer to the newest request is shown, when a Teacher switches students quickly.
+  private latestRequest = 0;
+
   constructor(props: StudentRecordingsProps) {
     super(props);
 
@@ -54,32 +59,45 @@ export class StudentRecordings extends React.Component <StudentRecordingsProps, 
     this.setState({ windowWidth: window.innerWidth })
   }
 
-  async componentWillReceiveProps(nextProps: StudentRecordingsProps) {
-    const {studentUid} = this.props;
-    if (nextProps.studentUid !== studentUid) {
-      this.setState({
-        studentRecordings: [],
-        isLoading: true,
+  componentDidUpdate(previousProps: StudentRecordingsProps) {
+    // Read the recordings each time a student's recordings are opened: the links the server gives
+    // expire after a few minutes, so an old list is never reused.
+    const {showStudentRecordings, studentUid} = this.props;
+    const opened = showStudentRecordings && !previousProps.showStudentRecordings;
+    const otherStudent = showStudentRecordings && studentUid !== previousProps.studentUid;
+    if (studentUid && (opened || otherStudent)) {
+      this.loadRecordings(studentUid);
+    }
+  }
+
+  // A student's own Storage folder is private to the student, so a Teacher reads it through the
+  // server, which checks the Teacher's verified role and gives short-lived links.
+  loadRecordings = async (studentUid: string) => {
+    this.latestRequest += 1;
+    const request = this.latestRequest;
+    this.setState({studentRecordings: [], isLoading: true});
+    try {
+      const loginHeaders = await authHeaders(this.props.firebase);
+      const response = await fetch(`/api/student-recordings/${encodeURIComponent(studentUid)}`, {
+        method: "GET",
+        headers: {
+          Accept: "application/json",
+          ...loginHeaders,
+        },
       });
-      const storageRef = this.props.firebase.uploadFile();
-      const fileRef = storageRef.child(nextProps.studentUid + "/Recordings/");
-      const response = await fileRef.listAll();
-      response.prefixes.forEach(async (folderRef: any) => {
-        const recordingPath = folderRef.location.path.split("/");
-        const recordingWordName = recordingPath[recordingPath.length - 1];
-        const itemRefResponse = await folderRef.listAll();
-        const recordings = await Promise.all(itemRefResponse.items.map(async (itemRef: any) => {
-            const recordingUrl = await itemRef.getDownloadURL();
-            return recordingUrl;
-          }));
-        const newRecording = {recordingWordName, recordings};
-        this.setState({
-               studentRecordings: [...this.state.studentRecordings, newRecording]
-             });
-          });
-      this.setState({
-        isLoading: false,
-      });
+      if (!response.ok) {
+        throw new Error("student-recordings answered " + response.status);
+      }
+      const body = await response.json();
+      if (request === this.latestRequest) {
+        this.setState({studentRecordings: body.result || [], isLoading: false});
+      }
+    } catch (error) {
+      console.log(error);
+      if (request === this.latestRequest) {
+        this.setState({studentRecordings: [], isLoading: false});
+        NotificationManager.error("Unable to load the recordings.");
+      }
     }
   }
 

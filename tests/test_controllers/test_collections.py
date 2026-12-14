@@ -4,6 +4,10 @@ Every action needs a valid login (401 otherwise, before the database is touched)
 comes from the verified login, never from the form. A signed-in user can only list, rename or delete
 their own collections; someone else's collection answers like a missing one (404). Values reach the
 database only as parameters. The same SQL also runs against the test database in test_data_api.py.
+
+Firebase side (the `firebase_calls` recorder from tests/conftest.py stands in for it): creating a
+collection first writes its owner record (the Firebase rules let only that owner reach the pitch
+art); deleting one first removes its pitch art and thumbnails, then the row.
 """
 import uuid
 
@@ -81,15 +85,16 @@ def use_database(monkeypatch, database):
 # --- Nobody signed in -------------------------------------------------------------------------
 
 @pytest.mark.parametrize('method, url, form', EVERY_ACTION)
-def test_no_login_is_refused_with_401_before_touching_the_database(client, monkeypatch, method, url, form):
+def test_no_login_is_refused_with_401_before_touching_the_database(client, monkeypatch, firebase_calls, method, url, form):
     use_database(monkeypatch, ExplodingPostgres)
     response = getattr(client, method)(url, data=form)
     assert response.status_code == 401
     assert response.get_json() == {'result': 'Error: login required'}
+    assert firebase_calls.calls == []
 
 
 @pytest.mark.parametrize('method, url, form', EVERY_ACTION)
-def test_an_invalid_token_is_refused_with_401_before_touching_the_database(client, monkeypatch, method, url, form):
+def test_an_invalid_token_is_refused_with_401_before_touching_the_database(client, monkeypatch, firebase_calls, method, url, form):
     def reject(token, request, audience=None, **kwargs):
         raise ValueError('Token expired')
     monkeypatch.setattr(login_checks.id_token, 'verify_firebase_token', reject)
@@ -97,6 +102,7 @@ def test_an_invalid_token_is_refused_with_401_before_touching_the_database(clien
     response = getattr(client, method)(url, data=form, headers={'Authorization': 'Bearer not-a-real-token'})
     assert response.status_code == 401
     assert response.get_json() == {'result': 'Error: login required'}
+    assert firebase_calls.calls == []
 
 
 # --- The list ---------------------------------------------------------------------------------
@@ -177,6 +183,54 @@ def test_create_reports_a_database_error(client, monkeypatch):
     response = client.post('/api/collections', data={'collection_name': 'New', 'collection_description': ''})
     assert response.status_code == 500
     assert response.get_json() == {'result': 'Error: could not create the collection'}
+
+
+def test_create_writes_the_owner_record_for_the_login_before_saving_the_row(client, monkeypatch, firebase_calls):
+    sign_in_as(monkeypatch, OWNER)
+    database = fake_database(select=[], insert=8)
+    seen_at_insert = []
+    original_insert = database.execute_insert_query
+
+    def insert_after_checking(self, query, record, need_last_row_id=True):
+        seen_at_insert.append(list(firebase_calls.calls))
+        return original_insert(self, query, record, need_last_row_id)
+    database.execute_insert_query = insert_after_checking
+    use_database(monkeypatch, database)
+    response = client.post('/api/collections', data={
+        'collection_name': 'New', 'owner_id': OTHER, 'collection_description': ''})
+    assert response.status_code == 200
+    new_luid = response.get_json()['result']
+    # The record names the signed-in owner (not the form's owner_id) and exists before the row.
+    assert seen_at_insert == [[('record_owner', new_luid, OWNER)]]
+    assert firebase_calls.calls == [('record_owner', new_luid, OWNER)]
+
+
+def test_create_saves_nothing_when_the_owner_record_cannot_be_written(client, monkeypatch, firebase_calls):
+    sign_in_as(monkeypatch, OWNER)
+    firebase_calls.failing.add('record_owner')
+    database = use_database(monkeypatch, fake_database(select=[], insert=8))
+    response = client.post('/api/collections', data={'collection_name': 'New', 'collection_description': ''})
+    assert response.status_code == 500
+    assert response.get_json() == {'result': 'Error: could not create the collection'}
+    assert len(database.calls) == 1  # only the name check: no row was saved
+
+
+def test_create_removes_the_owner_record_again_when_the_row_cannot_be_saved(client, monkeypatch, firebase_calls):
+    sign_in_as(monkeypatch, OWNER)
+    use_database(monkeypatch, fake_database(select=[], insert=None))
+    response = client.post('/api/collections', data={'collection_name': 'New', 'collection_description': ''})
+    assert response.status_code == 500
+    [(written, luid, owner), forgotten] = firebase_calls.calls
+    assert (written, owner) == ('record_owner', OWNER)
+    assert forgotten == ('forget_owner', luid)
+
+
+def test_create_with_a_name_already_in_use_writes_no_owner_record(client, monkeypatch, firebase_calls):
+    sign_in_as(monkeypatch, OWNER)
+    use_database(monkeypatch, fake_database(select=[['New']], insert=8))
+    response = client.post('/api/collections', data={'collection_name': 'new', 'collection_description': ''})
+    assert response.status_code == 409
+    assert firebase_calls.calls == []
 
 
 def test_create_saves_the_name_with_extra_spaces_removed(client, monkeypatch):
@@ -282,32 +336,76 @@ def test_rename_with_anything_but_a_number_in_the_address_never_reaches_the_data
 
 # --- Delete -----------------------------------------------------------------------------------
 
-def test_delete_removes_only_a_collection_the_caller_owns_chosen_by_its_id(client, monkeypatch):
+LUID = ROW[1]
+
+
+def test_delete_removes_only_a_collection_the_caller_owns_chosen_by_its_id(client, monkeypatch, firebase_calls):
     sign_in_as(monkeypatch, OWNER)
-    database = use_database(monkeypatch, fake_database(update=1))
+    database = use_database(monkeypatch, fake_database(select=[[LUID]], update=1))
     response = client.delete('/api/collections/7')
     assert response.status_code == 200
     assert response.get_json() == {'result': 'success'}
-    [(query, record)] = database.calls
-    assert 'WHERE COLLECTION_ID = %S AND LOWER(OWNER_ID) = %S' in one_line(query)
-    assert 'COLLECTION_NAME' not in one_line(query)
-    assert record == (7, OWNER)
+    (find_query, find_record), (query, record) = database.calls
+    for sql in (find_query, query):
+        assert 'WHERE COLLECTION_ID = %S AND LOWER(OWNER_ID) = %S' in one_line(sql)
+        assert 'COLLECTION_NAME' not in one_line(sql)
+    assert one_line(find_query).startswith('SELECT COLLECTION_LUID FROM COLLECTIONS')
+    assert one_line(query).startswith('DELETE FROM COLLECTIONS')
+    assert find_record == record == (7, OWNER)
+    assert firebase_calls.calls == [('remove_pitch_art', LUID)]
 
 
-def test_deleting_someone_elses_or_a_missing_collection_answers_404(client, monkeypatch):
+def test_delete_removes_the_pitch_art_before_the_row(client, monkeypatch, firebase_calls):
+    sign_in_as(monkeypatch, OWNER)
+    database = fake_database(select=[[LUID]], update=1)
+    seen_at_delete = []
+    original_update = database.execute_update_query
+
+    def delete_after_checking(self, query, record):
+        seen_at_delete.append(list(firebase_calls.calls))
+        return original_update(self, query, record)
+    database.execute_update_query = delete_after_checking
+    use_database(monkeypatch, database)
+    response = client.delete('/api/collections/7')
+    assert response.status_code == 200
+    assert seen_at_delete == [[('remove_pitch_art', LUID)]]
+
+
+def test_deleting_someone_elses_or_a_missing_collection_answers_404(client, monkeypatch, firebase_calls):
     sign_in_as(monkeypatch, OTHER)
-    use_database(monkeypatch, fake_database(update=0))
+    database = use_database(monkeypatch, fake_database(select=[], update=0))
     response = client.delete('/api/collections/7')
     assert response.status_code == 404
     assert response.get_json() == {'result': 'Error: collection not found'}
+    assert len(database.calls) == 1  # only the owner-scoped lookup: nothing was deleted
+    assert firebase_calls.calls == []  # and no pitch art was touched
+
+
+def test_delete_reports_a_database_error_while_looking_up_the_collection(client, monkeypatch, firebase_calls):
+    sign_in_as(monkeypatch, OWNER)
+    use_database(monkeypatch, fake_database(select=None, update=1))
+    response = client.delete('/api/collections/7')
+    assert response.status_code == 500
+    assert response.get_json() == {'result': 'Error: could not delete the collection'}
+    assert firebase_calls.calls == []
 
 
 def test_delete_reports_a_database_error(client, monkeypatch):
     sign_in_as(monkeypatch, OWNER)
-    use_database(monkeypatch, fake_database(update=None))
+    use_database(monkeypatch, fake_database(select=[[LUID]], update=None))
     response = client.delete('/api/collections/7')
     assert response.status_code == 500
     assert response.get_json() == {'result': 'Error: could not delete the collection'}
+
+
+def test_delete_keeps_the_collection_when_its_pitch_art_cannot_be_removed(client, monkeypatch, firebase_calls):
+    sign_in_as(monkeypatch, OWNER)
+    firebase_calls.failing.add('remove_pitch_art')
+    database = use_database(monkeypatch, fake_database(select=[[LUID]], update=1))
+    response = client.delete('/api/collections/7')
+    assert response.status_code == 500
+    assert response.get_json() == {'result': 'Error: could not delete the collection'}
+    assert len(database.calls) == 1  # the row was not deleted, so the owner can try again
 
 
 def test_the_old_delete_by_name_no_longer_exists(client, monkeypatch):

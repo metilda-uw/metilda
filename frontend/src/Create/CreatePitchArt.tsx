@@ -114,7 +114,8 @@ interface State {
   windowWidth: number;
 }
 
-class CreatePitchArt extends React.Component<
+// Exported by name for tests only; the app uses the connected default export.
+export class CreatePitchArt extends React.Component<
   CreatePitchArtProps,
   State
 > {
@@ -261,6 +262,20 @@ class CreatePitchArt extends React.Component<
             listenedDocuments: []
           })
         }
+      }, (error) => {
+        // A collection's pitch art can be read only by the collection's owner, so an address of
+        // someone else's pitch art (an old link, a copied address) is refused: say so and go back
+        // to an empty Create page. Firestore stops this listener after an error.
+        console.log("Unable to open the pitch art: ", error);
+        const refused = error && error.code === "permission-denied";
+        NotificationManager.error(refused
+          ? "You do not have access to this pitch art."
+          : "Unable to open the pitch art.");
+        self.props.history.push({ pathname: "/pitchartwizard" });
+        self.props.updatePitchArtDetails({
+          currentPitchArtVersions: [],
+          listenedDocuments: []
+        });
       });
     /**
      * Maintaining list of Id's to unsubscribe listening on firetsore 

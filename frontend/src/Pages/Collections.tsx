@@ -153,36 +153,6 @@ export function Collections() {
       });
   };
 
-  // Remove a deleted collection's words and their thumbnails.
-  const deleteWordsOf = (collectionLuid: string) => {
-    firebase.firestore
-      .collection(collectionLuid)
-      .get()
-      .then((querySnapshot) => {
-        querySnapshot.forEach((doc) => {
-          doc.ref.delete();
-          // delete thumbnails - create a reference to the thumbnail then delete it
-          const storageRef = firebase.uploadFile();
-          const thumbnailRef = storageRef.child(
-            "thumbnails/" + collectionLuid + "/" + doc.id
-          );
-          thumbnailRef
-            .delete()
-            .then(() => {
-              console.log("Successfully deleted: " + doc.id);
-            })
-            .catch(() => {
-              console.log(
-                "There was an error deleting " + doc.id + " from storage."
-              );
-            });
-        });
-      })
-      .catch((deleteError) => {
-        console.log("Error deleting the words of the collection: ", deleteError);
-      });
-  };
-
   const warnNothingSelected = () => {
     NotificationManager.warning("Select one of your collections first.");
   };
@@ -263,7 +233,8 @@ export function Collections() {
     }
   };
 
-  // Delete a collection. Its words are removed only after the server has deleted the collection.
+  // Delete a collection. The server removes the collection together with its words and their
+  // thumbnails, so the page only clears what it shows once the server has answered.
   const handleDeleteCollection = async (event: any) => {
     event.preventDefault();
     setDeleteModalIsOpenToFalse();
@@ -292,7 +263,6 @@ export function Collections() {
       return;
     }
 
-    deleteWordsOf(collection[LUID]);
     setSelectedCollectionId(null);
     if (viewedCollection && viewedCollection[ID] === collection[ID]) {
       setViewedCollection(null);

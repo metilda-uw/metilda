@@ -57,6 +57,15 @@ def is_admin(email):
     return bool(rows)
 
 
+def has_verified_role(email, roles):
+    """True when the email has one of the roles, verified. A database error counts as no."""
+    with Postgres() as connection:
+        rows = connection.execute_select_query(
+            """ SELECT 1 FROM USER_ROLE WHERE LOWER(USER_ID) = %s AND USER_ROLE = ANY(%s) AND VERIFIED = true """,
+            (email.lower(), list(roles)))
+    return bool(rows)
+
+
 def _refuse(status, message):
     return jsonify({'result': 'Error: ' + message}), status
 
@@ -72,6 +81,24 @@ def admin_required(view):
             return _refuse(403, 'admin role required')
         return view(*args, **kwargs)
     return wrapper
+
+
+def verified_role_required(*roles):
+    """Only a signed-in user with one of these roles, verified, may call the route
+    (for example verified_role_required('Teacher', 'Admin'))."""
+    message = 'a verified {} role is required'.format(' or '.join(roles))
+
+    def decorator(view):
+        @wraps(view)
+        def wrapper(*args, **kwargs):
+            email = get_caller_email()
+            if email is None:
+                return _refuse(401, 'login required')
+            if not has_verified_role(email, roles):
+                return _refuse(403, message)
+            return view(*args, **kwargs)
+        return wrapper
+    return decorator
 
 
 def self_or_admin_required(form_field='user_id'):
