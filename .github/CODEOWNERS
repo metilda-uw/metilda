@@ -1,0 +1,5 @@
+# Code owners: GitHub requests a review from these accounts automatically
+# whenever a pull request changes matching files. This also works for pull
+# requests from forks, whose authors cannot request reviewers themselves.
+# This file only requests a review; it does not make the review required.
+*       @sanwar47

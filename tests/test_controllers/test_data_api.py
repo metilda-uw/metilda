@@ -113,13 +113,41 @@ def test_data_api_get_users(client, monkeypatch):
                 ]}
     assert result == json.loads(rv.data)
 
-def test_data_api_get_student_recordings(client):
+def sign_in_as(monkeypatch, email):
+    from metilda.controllers import login_checks
+    monkeypatch.setattr(login_checks, 'get_caller_email', lambda: email)
+
+def test_data_api_get_student_recordings(client, monkeypatch):
+    # The Students list is for a verified Teacher or Admin; in the test database admin@uw.edu is a
+    # verified Admin, and teacher@uw.edu a Teacher who is not verified yet.
+    sign_in_as(monkeypatch, "admin@uw.edu")
     rv = client.get(
         "/api/get-all-students")
     assert rv.status_code == 200
     assert rv.content_type == "application/json"
     result = {'result': [['student', 'student@uw.edu', 'Mon, 28 Dec 2020 01:41:12 GMT']]}
     assert result == json.loads(rv.data)
+
+def test_data_api_get_all_students_needs_a_verified_teacher_or_admin(client, monkeypatch):
+    rv = client.get("/api/get-all-students")
+    assert rv.status_code == 401
+    sign_in_as(monkeypatch, "teacher@uw.edu")
+    rv = client.get("/api/get-all-students")
+    assert rv.status_code == 403
+    sign_in_as(monkeypatch, "student@uw.edu")
+    rv = client.get("/api/get-all-students")
+    assert rv.status_code == 403
+
+def test_data_api_student_recordings_only_of_a_student(client, monkeypatch, firebase_calls):
+    firebase_calls.recordings = [{'recordingWordName': 'test.wav', 'recordings': ['https://signed.example/1']}]
+    sign_in_as(monkeypatch, "teacher@uw.edu")
+    assert client.get("/api/student-recordings/student@uw.edu").status_code == 403
+    sign_in_as(monkeypatch, "admin@uw.edu")
+    rv = client.get("/api/student-recordings/student@uw.edu")
+    assert rv.status_code == 200
+    assert json.loads(rv.data) == {'result': firebase_calls.recordings}
+    assert client.get("/api/student-recordings/teacher@uw.edu").status_code == 404
+    assert firebase_calls.calls == [('student_recordings', 'student@uw.edu')]
 
 def test_data_api_get_user_roles(client):
     rv = client.get("/api/get-user-roles/student@uw.edu")
@@ -540,7 +568,7 @@ def test_data_api_delete_user(client):
     result = {'result': "success"}
     assert result == json.loads(rv.data)
 
-def test_data_api_collections_create(client, monkeypatch):
+def test_data_api_collections_create(client, monkeypatch, firebase_calls):
     # The owner comes from the login, even when the form names somebody else.
     sign_in_for_collections(monkeypatch, "teacher@uw.edu")
     rv = client.post(
@@ -554,16 +582,20 @@ def test_data_api_collections_create(client, monkeypatch):
     assert row[1:4] == [new_luid, "test", "teacher@uw.edu"]
     assert row[5] == "test description"
     assert collection_rows(client, monkeypatch, COLLECTION_OWNER) == [DEFAULT_COLLECTION]
+    # The owner record of the new collection names the signed-in owner.
+    assert firebase_calls.calls == [('record_owner', new_luid, "teacher@uw.edu")]
     assert delete_collection_as(client, monkeypatch, "teacher@uw.edu", row[0]).status_code == 200
+    assert firebase_calls.calls[-1] == ('remove_pitch_art', new_luid)
 
-def test_data_api_collections_delete(client, monkeypatch):
+def test_data_api_collections_delete(client, monkeypatch, firebase_calls):
     # Two accounts each have a collection called "test"; a delete removes one collection, by its id,
-    # and only for its owner.
+    # and only for its owner (with its pitch art).
     teachers = create_collection_as(client, monkeypatch, "teacher@uw.edu", "test")
     students = create_collection_as(client, monkeypatch, "student@uw.edu", "test")
     rv = delete_collection_as(client, monkeypatch, "student@uw.edu", teachers[0])
     assert rv.status_code == 404
     assert json.loads(rv.data) == {'result': 'Error: collection not found'}
+    assert not [call for call in firebase_calls.calls if call[0] == 'remove_pitch_art']
     assert collection_rows(client, monkeypatch, "teacher@uw.edu") == [teachers]
     rv = delete_collection_as(client, monkeypatch, "teacher@uw.edu", teachers[0])
     assert rv.status_code == 200

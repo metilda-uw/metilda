@@ -1,4 +1,6 @@
 import React from "react";
+import {NotificationManager} from "react-notifications";
+import {authHeaders} from "../Firebase/authHeaders";
 import {withAuthorization} from "../Session";
 import {spinner} from "../Utils/LoadingSpinner";
 import StudentRecordings from "./StudentRecordings";
@@ -57,28 +59,50 @@ export class StudentsInfo extends React.Component <StudentsInfoProps, State> {
     };
   }
 
-  async componentDidMount() {
+  componentDidMount() {
       window.addEventListener("resize", this.setWindowWidth)
-      const response = await fetch(`/api/get-all-students`, {
-            method: "GET",
-            headers: {
-              Accept: "application/json"
-            }
-          });
-      const body = await response.json();
-      const updatedStudents: StudentEntity[] = [];
-      body.result.map((item: any) => {
-            updatedStudents.push(
-                  {
-                      name: item[0],
-                      email: item[1],
-                      lastLogin: item[2]
-                  }
-              );
+      if (this.props.showStudentsInfo) {
+        this.loadStudents();
+      }
+  }
+
+  componentDidUpdate(previousProps: StudentsInfoProps) {
+      // The list is read each time a Teacher opens it. The server answers only a signed-in user
+      // with a verified Teacher or Admin role, so other users never ask for it.
+      if (this.props.showStudentsInfo && !previousProps.showStudentsInfo) {
+        this.loadStudents();
+      }
+  }
+
+  loadStudents = async () => {
+      this.setState({isLoading: true});
+      try {
+        const loginHeaders = await authHeaders(this.props.firebase);
+        const response = await fetch(`/api/get-all-students`, {
+              method: "GET",
+              headers: {
+                Accept: "application/json",
+                ...loginHeaders,
+              }
             });
-      this.setState({
-            students: updatedStudents
-        });
+        if (!response.ok) {
+          throw new Error("get-all-students answered " + response.status);
+        }
+        const body = await response.json();
+        const updatedStudents: StudentEntity[] = (body.result || []).map((item: any) => ({
+              name: item[0],
+              email: item[1],
+              lastLogin: item[2]
+            }));
+        this.setState({
+              students: updatedStudents,
+              isLoading: false
+          });
+      } catch (error) {
+        console.log(error);
+        this.setState({students: [], isLoading: false});
+        NotificationManager.error("Unable to load the students.");
+      }
   }
 
   setWindowWidth = () => {
