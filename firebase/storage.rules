@@ -1,0 +1,47 @@
+rules_version = '2';
+
+// MeTILDA Storage rules.
+//
+// Rules are OR-ed: a request is allowed when ANY matching rule allows it, and refused when none
+// does. So there is no catch-all here: every folder the website uses is listed, and anything not
+// listed is closed (including listing the whole bucket).
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    // Each user's own folder, named by their login email exactly as the website writes it:
+    // uploads, recordings, images, analyses and EAF files. Only that user.
+    match /{email}/{path=**} {
+      allow read, write: if signedIn() && request.auth.token.email == email;
+    }
+
+    // Pitch art thumbnails: thumbnails/<collection luid>/<word id>. Only the collection's owner,
+    // as recorded by the server in Firestore (collectionOwners/<luid>).
+    match /thumbnails/{luid}/{path=**} {
+      allow read, write: if signedIn()
+        && request.auth.token.email is string
+        && firestore.exists(/databases/(default)/documents/collectionOwners/$(luid))
+        && firestore.get(/databases/(default)/documents/collectionOwners/$(luid)).data.owner
+             == request.auth.token.email.lower();
+    }
+
+    // Pitch Art design images: read by every signed-in user, changed only in the Firebase console.
+    match /PitchArtDesigns/{path=**} {
+      allow read: if signedIn();
+    }
+
+    // Blackfoot Play and Learn game: unchanged (anyone may read; signed-in users may write).
+    // Board item.
+    match /blackfootaudios/{path=**} {
+      allow read: if true;
+      allow write: if signedIn();
+    }
+    match /blackfootimages/{path=**} {
+      allow read: if true;
+      allow write: if signedIn();
+    }
+  }
+}

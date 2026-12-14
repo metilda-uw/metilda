@@ -1,0 +1,67 @@
+rules_version = '2';
+
+// MeTILDA Firestore rules.
+//
+// Rules are OR-ed: a request is allowed when ANY matching rule allows it, and refused when none
+// does. So there is no catch-all here: every area the website uses is listed, and anything not
+// listed is closed.
+//
+// Pitch art: each collection's words (and their versions) live in a top-level Firestore
+// collection named after the collection's luid (a UUID). Only the collection's owner may read or
+// change them. The server, with its admin key, writes the owner to collectionOwners/<luid> when
+// the collection is created (its owner is the signed-in user who created it). No browser can
+// read or change those records; the admin key is not bound by these rules.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isCollectionLuid(id) {
+      return id.matches('^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$');
+    }
+
+    function ownsCollection(luid) {
+      let ownerRecord = /databases/$(database)/documents/collectionOwners/$(luid);
+      return signedIn()
+        && request.auth.token.email is string
+        && isCollectionLuid(luid)
+        && exists(ownerRecord)
+        && get(ownerRecord).data.owner == request.auth.token.email.lower();
+    }
+
+    // Who owns each collection: written only by the server.
+    match /collectionOwners/{luid} {
+      allow read, write: if false;
+    }
+
+    // A collection's pitch art: one document per word or version, no sub-collections.
+    match /{luid}/{wordId} {
+      allow read, write: if ownsCollection(luid);
+    }
+
+    // Read by every signed-in user, changed only in the Firebase console. The Terms text is shown
+    // to every user as HTML, so no browser may change it.
+    match /TermsAndConditions/{document} {
+      allow read: if signedIn();
+    }
+    match /feedbackQuestions/{document} {
+      allow read: if signedIn();
+    }
+
+    // Unchanged for now: any signed-in user. Each has its own board item.
+    match /share/{document=**} {
+      allow read, write: if signedIn();
+    }
+    match /Messages/{document=**} {
+      allow read, write: if signedIn();
+    }
+    match /users/{document=**} {
+      allow read, write: if signedIn();
+    }
+    match /rhythms/{document=**} {
+      allow read, write: if signedIn();
+    }
+  }
+}

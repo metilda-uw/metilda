@@ -1,0 +1,16 @@
+{
+  "firestore": {
+    "rules": "firestore.rules",
+    "predeploy": ["echo 'Stop: MeTILDA rules are published by hand in the Firebase console, never from here.' && exit 1"]
+  },
+  "storage": {
+    "rules": "storage.rules",
+    "predeploy": ["echo 'Stop: MeTILDA rules are published by hand in the Firebase console, never from here.' && exit 1"]
+  },
+  "emulators": {
+    "firestore": { "port": 8080 },
+    "storage": { "port": 9199 },
+    "ui": { "enabled": false },
+    "singleProjectMode": true
+  }
+}
