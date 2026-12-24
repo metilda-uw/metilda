@@ -30,4 +30,13 @@ module.exports = {
       return webpackConfig;
     },
   },
+  // With the "proxy" setting, react-scripts allows only this computer's network address. Without
+  // one (offline, or HOST=localhost) that address is missing and the start stops with an error.
+  devServer: (devServerConfig) => {
+    const { allowedHosts } = devServerConfig;
+    if (!Array.isArray(allowedHosts) || allowedHosts.every(Boolean)) {
+      return devServerConfig;
+    }
+    return { ...devServerConfig, allowedHosts: ["localhost"] };
+  },
 };
